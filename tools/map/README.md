@@ -15,6 +15,18 @@ Only Python 3 and `pyserial` are needed (`pip install -r ../requirements.txt`).
 It prints the addresses to open, for example `http://192.168.1.23:8000`. Change the port with
 `--http-port`.
 
+## Saving a run (`--log`)
+
+    python map_server.py --port COM10 --log logs
+
+saves every line from the board to `logs/run_<date>_<time>.log` (the folder is created if
+needed; one new file per start). The lines are written as they come, so nothing is lost on
+Ctrl+C. Play the run back later without a board:
+
+    python map_server.py --replay logs/run_2026-11-30_14-05-12.log
+
+`--log` also works with `--demo` (handy for a test); it cannot be combined with `--replay`.
+
 What the map shows:
 - beacons `B1..B3` at the coordinates the mobile node prints at boot (`Beacon IL_B<n> at x=...`)
   and repeats every 5 rounds (`$BCN`), so the map can be opened at any time;

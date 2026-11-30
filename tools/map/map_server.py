@@ -28,6 +28,7 @@ Usage:
     python map_server.py --port /dev/ttyACM0   # Raspberry Pi
     python map_server.py --replay run.log      # play back a saved log (no board needed)
     python map_server.py --demo                # made-up data (no board needed)
+    python map_server.py --log logs            # + save the lines to logs/run_<date>_<time>.log
     python map_server.py --port /dev/ttyACM0 --tcp 5000   # + the text of pi_receiver.py on :5000
 
 Only one program can open the serial port at a time: close other serial terminals first.
@@ -231,6 +232,32 @@ def tcp_text(kind, rec=None, line=None):
 POS_STATUS_TCP = {0: "OK", 1: "мало маяків", 2: "погана геометрія"}  # pi_receiver wording
 
 
+# --------------------------------------------------------------------------------------
+# Optional log of the raw lines (--log), in the format --replay plays back
+# --------------------------------------------------------------------------------------
+
+class RunLog:
+    """Writes every line from the board to <folder>/run_<date>_<time>.log, as it came."""
+
+    def __init__(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        name = time.strftime("run_%Y-%m-%d_%H-%M-%S.log")
+        self.path = os.path.join(folder, name)
+        # line buffering: every line reaches the disk at once (Ctrl+C or a crash loses nothing)
+        self.fh = open(self.path, "a", encoding="utf-8", buffering=1, newline="\n")
+
+    def write(self, line):
+        try:
+            self.fh.write(line + "\n")
+        except OSError as e:  # disk full, USB stick removed, ...
+            print(f"Log write failed ({self.path}): {e}. Logging stopped")
+            global RUN_LOG
+            RUN_LOG = None
+
+
+RUN_LOG = None  # RunLog when --log is given
+
+
 def nmea_ok(line):
     """True if the $...*XX checksum matches (XOR of everything between $ and *)."""
     if "*" not in line:
@@ -250,6 +277,8 @@ def handle_line(line):
     line = line.strip()
     if not line:
         return
+    if RUN_LOG is not None:
+        RUN_LOG.write(line)
     STATE.last_line_time = time.time()
 
     if "*** Booting" in line:
@@ -598,12 +627,20 @@ def main():
     ap.add_argument("--tcp", type=int, metavar="PORT",
                     help="also send the text lines of pi_receiver.py (--rng --raw) on this TCP "
                          "port, e.g. 5000, for a serial terminal app on the tablet")
+    ap.add_argument("--log", metavar="FOLDER",
+                    help="save every line from the board to FOLDER/run_<date>_<time>.log "
+                         "(play it back later with --replay)")
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # show the URLs at once, also when piped
+    if args.log and args.replay:
+        ap.error("--log saves live data; it makes no sense with --replay")
 
-    global TCP
+    global TCP, RUN_LOG
     if args.tcp:
         TCP = TcpText(args.tcp)
+    if args.log:
+        RUN_LOG = RunLog(args.log)
+        print(f"Logging to {RUN_LOG.path}")
 
     if args.demo:
         DEMO_MODE[0] = "car"
