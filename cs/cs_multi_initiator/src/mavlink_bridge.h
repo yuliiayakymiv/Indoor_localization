@@ -36,12 +36,20 @@ extern "C" {
 /* Starts the output (and the heartbeat). false if the UART is not ready. */
 bool il_mavlink_init(void);
 
+/* Compass bearing of the beacon x axis (IL_B1 -> IL_B2), degrees clockwise from north: the
+ * position is turned to North / East / Down with it (CONFIG_IL_FRAME_X_BEARING_DEG). */
+void il_mavlink_set_frame_bearing(int deg);
+
 /* Position in meters, beacon frame (z up), and its 1-sigma uncertainty. */
 void il_mavlink_send_position(float x_m, float y_m, float z_m, float sigma_xy_m,
 			      float sigma_z_m);
 
 /* One received byte from the flight controller. */
 void il_mavlink_rx_byte(uint8_t c);
+
+/* Latest ATTITUDE of the flight controller (radians; yaw from the compass, 0 = north,
+ * clockwise). true if it is fresh (younger than 500 ms). */
+bool il_mavlink_attitude(float *roll_rad, float *pitch_rad, float *yaw_rad, int64_t *age_ms);
 
 #else
 
@@ -52,6 +60,13 @@ static inline void il_mavlink_send_position(float x_m, float y_m, float z_m, flo
 	(void)x_m; (void)y_m; (void)z_m; (void)sigma_xy_m; (void)sigma_z_m;
 }
 static inline void il_mavlink_rx_byte(uint8_t c) { (void)c; }
+static inline bool il_mavlink_attitude(float *roll_rad, float *pitch_rad, float *yaw_rad,
+				       int64_t *age_ms)
+{
+	*roll_rad = *pitch_rad = *yaw_rad = 0.0f;
+	*age_ms = INT64_MAX;
+	return false;
+}
 
 #endif
 

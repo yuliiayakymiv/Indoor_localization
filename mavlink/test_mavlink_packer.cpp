@@ -62,6 +62,24 @@ int main() {
     check(l.time_boot_ms == 4242, "local position timestamp");
     check(near(l.x, p.x) && near(l.y, -p.y) && near(l.z, -p.z), "local position x, y, z (NED)");
 
+    // frame bearing: x axis (B1 -> B2) points east (90 deg), so y points north
+    {
+        const Point3D ex = MavlinkPacker::to_ned({1.0f, 0.0f, 0.0f}, 90.0f);
+        const Point3D ey = MavlinkPacker::to_ned({0.0f, 1.0f, 0.0f}, 90.0f);
+        check(near(ex.x, 0.0f) && near(ex.y, 1.0f), "bearing 90: x axis -> east");
+        check(near(ey.x, 1.0f) && near(ey.y, 0.0f), "bearing 90: y axis -> north");
+        const Point3D w = MavlinkPacker::to_ned({2.0f, 0.0f, 1.0f}, 270.0f);
+        check(near(w.x, 0.0f) && near(w.y, -2.0f) && near(w.z, -1.0f), "bearing 270: x -> west");
+        MavlinkPacker::set_frame_bearing_deg(90.0f);
+        len = MavlinkPacker::pack_vision_position(Point3D{1.0f, 0.0f, 0.5f}, 1000, 0.2f, 0.1f, buf);
+        mavlink_vision_position_estimate_t vb;
+        check(len > 0 && parse(buf, len, msg), "vision estimate with a bearing parses");
+        mavlink_msg_vision_position_estimate_decode(&msg, &vb);
+        check(near(vb.x, 0.0f) && near(vb.y, 1.0f) && near(vb.z, -0.5f),
+              "vision estimate turned to north/east by the bearing");
+        MavlinkPacker::set_frame_bearing_deg(0.0f);
+    }
+
     printf("\n%s (%d failed)\n", failures ? "TESTS FAILED" : "ALL TESTS PASSED", failures);
     return failures ? 1 : 0;
 }

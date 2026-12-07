@@ -1,11 +1,11 @@
 [Unit]
-Description=Indoor localization live map (:8000) + text lines (:5000)
-After=network-online.target
+Description=Indoor localization live map (:8000) + text lines (:5000): car on USB, drone over BLE
+After=network-online.target bluetooth.target
 Wants=network-online.target
 
 [Service]
 User=pi
-ExecStart=/usr/bin/python3 /home/pi/tools/map/map_server.py --port /dev/ttyACM0 --tcp 5000
+ExecStart=/usr/bin/python3 /home/pi/tools/map/map_server.py --port /dev/ttyACM0 --ble --tcp 5000
 Restart=always
 RestartSec=3
 

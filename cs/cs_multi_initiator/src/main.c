@@ -57,6 +57,9 @@
 #include "il_beacon.h"
 #include "il_cmd.h"
 #include "mavlink_bridge.h"
+#include "il_app.h"
+#include "il_tof.h"
+#include "il_telem.h"
 
 #include <dk_buttons_and_leds.h>
 #include "led_status.h"
@@ -1423,6 +1426,47 @@ static void print_nmea(const char *body)
 	k_mutex_unlock(&print_lock);
 }
 
+void il_print_nmea(const char *body)
+{
+	print_nmea(body);
+}
+
+/* ---- Latest position, for the ToF thread (il_app.h) ---- */
+static struct k_spinlock pose_lock;
+static struct il_pose latest_pose;
+
+void il_pose_get(struct il_pose *out)
+{
+	k_spinlock_key_t key = k_spin_lock(&pose_lock);
+
+	*out = latest_pose;
+	out->mode = il_track_mode();
+	k_spin_unlock(&pose_lock, key);
+}
+
+static void pose_set(bool valid, float x, float y, float z)
+{
+	k_spinlock_key_t key = k_spin_lock(&pose_lock);
+
+	latest_pose.valid = valid;
+	if (valid) {
+		latest_pose.x_m = x;
+		latest_pose.y_m = y;
+		latest_pose.z_m = z;
+		latest_pose.t_ms = k_uptime_get();
+	}
+	k_spin_unlock(&pose_lock, key);
+}
+
+int il_frame_bearing_deg(void)
+{
+	return CONFIG_IL_FRAME_X_BEARING_DEG;
+}
+
+/* last laser result, for the POS telemetry frame */
+static volatile uint8_t last_surface;
+static volatile int32_t last_laser_h_mm;
+
 static void print_measurement(const struct beacon *b)
 {
 	char body[64];
@@ -1637,6 +1681,10 @@ static void print_mode(void)
 	}
 	snprintk(body, sizeof(body), "MOD,%s,%d", mode == IL_MODE_DRONE ? "DRONE" : "CAR", used);
 	print_nmea(body);
+	/* $CFG,<compass bearing of the x axis, deg>,<ToF on>,<BLE telemetry on> */
+	snprintk(body, sizeof(body), "CFG,%d,%d,%d", CONFIG_IL_FRAME_X_BEARING_DEG,
+		 IS_ENABLED(CONFIG_IL_TOF) ? 1 : 0, IS_ENABLED(CONFIG_IL_BLE_TELEMETRY) ? 1 : 0);
+	print_nmea(body);
 }
 
 /* From the console ($MODE,...), UART thread. */
@@ -1675,6 +1723,9 @@ void il_on_laser_sample(float range_m, float roll_rad, float pitch_rad)
 		return;
 	}
 
+	last_surface = (uint8_t)r.surface;
+	last_laser_h_mm = (int32_t)lroundf(r.laser_h_m * 1000.0f);
+
 	if (now - last_hgt_ms >= 500) {
 		last_hgt_ms = now;
 		snprintk(body, sizeof(body), "HGT,%u,%d,%d,%d,%d", (uint32_t)now,
@@ -1689,6 +1740,9 @@ void il_on_laser_sample(float range_m, float roll_rad, float pitch_rad)
 			 (int)lroundf(r.x_m * 1000.0f), (int)lroundf(r.y_m * 1000.0f),
 			 (int)lroundf(r.obstacle_h_m * 1000.0f));
 		print_nmea(body);
+		il_telem_obs((uint32_t)now, (int32_t)lroundf(r.x_m * 1000.0f),
+			     (int32_t)lroundf(r.y_m * 1000.0f),
+			     (int32_t)lroundf(r.obstacle_h_m * 1000.0f));
 		if (r.new_obstacle) {
 			LOG_INF("Obstacle below: %d mm high at x=%d y=%d mm",
 				(int)lroundf(r.obstacle_h_m * 1000.0f), (int)lroundf(r.x_m * 1000.0f),
@@ -1813,9 +1867,13 @@ static void compute_and_print_position(void)
 		il_mavlink_send_position(f.x_m, f.y_m, f.z_m, sigma_xy, sigma_z);
 	}
 
+	pose_set(status == IL_POS_OK, f.x_m, f.y_m, f.z_m);
+
 	snprintk(body, sizeof(body), "POS,%u,%u,%d,%d,%d,%u", pos_seq++, k_uptime_get_32(), x_mm,
 		 y_mm, z_mm, (unsigned int)status);
 	print_nmea(body);
+	il_telem_pos(k_uptime_get_32(), x_mm, y_mm, z_mm, (uint8_t)status,
+		     (uint8_t)il_track_mode(), last_surface, last_laser_h_mm);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2049,6 +2107,9 @@ int main(void)
 	dk_leds_init();
 	led_status_init(); /* LED on from here: the board has power and runs */
 	(void)il_mavlink_init(); /* no-op without CONFIG_IL_MAVLINK (beacons) */
+#if defined(CONFIG_IL_MAVLINK)
+	il_mavlink_set_frame_bearing(CONFIG_IL_FRAME_X_BEARING_DEG);
+#endif
 
 	il_track_init(MOBILE_Z_MM / 1000.0f);
 	il_track_set_mode(IS_ENABLED(CONFIG_IL_DEFAULT_MODE_DRONE) ? IL_MODE_DRONE : IL_MODE_CAR);
@@ -2080,6 +2141,8 @@ int main(void)
 	layout_ready = true;
 	il_cmd_init(); /* $MODE / $LSR commands, laser from the flight controller */
 	print_mode();
+	il_tof_start();   /* forward VL53L7CX (CONFIG_IL_TOF) */
+	il_telem_start(); /* BLE telemetry for the Raspberry Pi (CONFIG_IL_BLE_TELEMETRY) */
 
 	/* Startup: wait (up to ~15 s) until every beacon is connected */
 	int64_t startup_deadline = k_uptime_get() + 15000;

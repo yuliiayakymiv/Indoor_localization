@@ -36,26 +36,93 @@ void send(const uint8_t *buf, uint16_t len)
 	k_mutex_unlock(&tx_lock);
 }
 
+/* Attitude from the flight controller (ATTITUDE, #30). Written by the UART thread, read by
+ * the main thread (laser) and the ToF thread: guarded by a spinlock. */
+struct k_spinlock att_lock;
+float att_roll, att_pitch, att_yaw;
+int64_t att_time_ms = -100000;
+uint32_t laser_samples, laser_no_attitude;
+int64_t fc_seen_ms = -100000; /* last HEARTBEAT of the autopilot */
+
+#if defined(CONFIG_IL_LASER_FROM_FC)
+int64_t attitude_age_ms(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&att_lock);
+	const int64_t age = k_uptime_get() - att_time_ms;
+
+	k_spin_unlock(&att_lock, key);
+	return age;
+}
+
+/* Ask the flight controller for a message at a fixed rate (MAV_CMD_SET_MESSAGE_INTERVAL), so
+ * the link works even if its SRx_* stream rates are not set. */
+void request_interval(uint8_t *buf, uint32_t msg_id, float hz)
+{
+	mavlink_message_t msg;
+
+	mavlink_msg_command_long_pack(1, MAV_COMP_ID_VISUAL_INERTIAL_ODOMETRY, &msg, 1,
+				      MAV_COMP_ID_AUTOPILOT1, MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+				      (float)msg_id, 1e6f / hz, 0, 0, 0, 0, 0);
+	send(buf, mavlink_msg_to_send_buffer(buf, &msg));
+}
+
+/* SET_GPS_GLOBAL_ORIGIN: where the beacon frame is on the Earth. Non-GPS navigation in
+ * ArduPilot needs an EKF origin; any fixed point works (CONFIG_IL_ORIGIN_*). */
+void send_origin(uint8_t *buf)
+{
+	mavlink_message_t msg;
+
+	mavlink_msg_set_gps_global_origin_pack(1, MAV_COMP_ID_VISUAL_INERTIAL_ODOMETRY, &msg, 1,
+					       CONFIG_IL_ORIGIN_LAT_E7, CONFIG_IL_ORIGIN_LON_E7,
+					       CONFIG_IL_ORIGIN_ALT_MM, 0);
+	send(buf, mavlink_msg_to_send_buffer(buf, &msg));
+}
+
+/* Once a second, after the heartbeat */
+void fc_housekeeping(uint8_t *buf, uint32_t n)
+{
+	static int64_t fc_first_ms = -1;
+	const int64_t now = k_uptime_get();
+
+	/* the EKF origin: every 10 s during the first 2 minutes after the flight controller
+	 * appears (ArduPilot takes the first one; a rebooted flight controller gets it again) */
+	if (now - fc_seen_ms < 3000) {
+		if (fc_first_ms < 0) {
+			fc_first_ms = now;
+		}
+		if (now - fc_first_ms < 120000 && (n % 10) == 0) {
+			send_origin(buf);
+		}
+	} else {
+		fc_first_ms = -1;
+	}
+	/* no ATTITUDE for 2 s: (re)request ATTITUDE and DISTANCE_SENSOR every 5 s */
+	if (attitude_age_ms() > 2000 && (n % 5) == 0) {
+		request_interval(buf, MAVLINK_MSG_ID_ATTITUDE, 20.0f);
+		request_interval(buf, MAVLINK_MSG_ID_DISTANCE_SENSOR, 20.0f);
+	}
+}
+#endif
+
 void heartbeat_thread(void *, void *, void *)
 {
 	uint8_t buf[MavlinkPacker::MAVLINK_PACKET_MAX];
 
-	while (true) {
+	for (uint32_t n = 0;; n++) {
 		k_sleep(K_MSEC(1000));
-		if (ready) {
-			send(buf, MavlinkPacker::pack_heartbeat(buf));
+		if (!ready) {
+			continue;
 		}
+		send(buf, MavlinkPacker::pack_heartbeat(buf));
+#if defined(CONFIG_IL_LASER_FROM_FC)
+		fc_housekeeping(buf, n);
+#endif
 	}
 }
 
-/* Attitude from the flight controller (ATTITUDE, #30) */
-float att_roll, att_pitch;
-int64_t att_time_ms = -100000;
-uint32_t laser_samples, laser_no_attitude;
-
 } // namespace
 
-K_THREAD_DEFINE(il_mavlink_hb, 1024, heartbeat_thread, NULL, NULL, NULL, 7, 0, 0);
+K_THREAD_DEFINE(il_mavlink_hb, 2048, heartbeat_thread, NULL, NULL, NULL, 7, 0, 0);
 
 extern "C" bool il_mavlink_init(void)
 {
@@ -66,6 +133,12 @@ extern "C" bool il_mavlink_init(void)
 	ready = true;
 	LOG_INF("MAVLink output on %s", uart_dev->name);
 	return true;
+}
+
+extern "C" void il_mavlink_set_frame_bearing(int deg)
+{
+	MavlinkPacker::set_frame_bearing_deg((float)deg);
+	LOG_INF("Beacon x axis points to %d deg (compass): position sent as North/East/Down", deg);
 }
 
 extern "C" void il_mavlink_send_position(float x_m, float y_m, float z_m, float sigma_xy_m,
@@ -82,6 +155,25 @@ extern "C" void il_mavlink_send_position(float x_m, float y_m, float z_m, float 
 	send(buf, MavlinkPacker::pack_vision_position(p, time_usec, sigma_xy_m, sigma_z_m, buf));
 }
 
+extern "C" bool il_mavlink_attitude(float *roll_rad, float *pitch_rad, float *yaw_rad,
+				    int64_t *age_ms)
+{
+#if defined(CONFIG_IL_LASER_FROM_FC)
+	k_spinlock_key_t key = k_spin_lock(&att_lock);
+
+	*roll_rad = att_roll;
+	*pitch_rad = att_pitch;
+	*yaw_rad = att_yaw;
+	*age_ms = k_uptime_get() - att_time_ms;
+	k_spin_unlock(&att_lock, key);
+	return *age_ms < 500;
+#else
+	*roll_rad = *pitch_rad = *yaw_rad = 0.0f;
+	*age_ms = INT64_MAX;
+	return false;
+#endif
+}
+
 extern "C" void il_mavlink_rx_byte(uint8_t c)
 {
 #if defined(CONFIG_IL_LASER_FROM_FC)
@@ -91,15 +183,28 @@ extern "C" void il_mavlink_rx_byte(uint8_t c)
 	if (!mavlink_parse_char(MAVLINK_COMM_1, c, &msg, &status)) {
 		return;
 	}
+	/* Only the autopilot itself: the flight controller also forwards the messages of other
+	 * MAVLink devices on its ports (the MTF-02 flow sensor sends its own DISTANCE_SENSOR
+	 * from its short-range lidar; that one must not be taken for the SEN0648). */
+	if (msg.compid != MAV_COMP_ID_AUTOPILOT1) {
+		return;
+	}
+	if (msg.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+		fc_seen_ms = k_uptime_get();
+	}
 
 	switch (msg.msgid) {
 	case MAVLINK_MSG_ID_ATTITUDE: {
 		mavlink_attitude_t a;
 
 		mavlink_msg_attitude_decode(&msg, &a);
+		k_spinlock_key_t key = k_spin_lock(&att_lock);
+
 		att_roll = a.roll;
 		att_pitch = a.pitch;
+		att_yaw = a.yaw;
 		att_time_ms = k_uptime_get();
+		k_spin_unlock(&att_lock, key);
 		break;
 	}
 	case MAVLINK_MSG_ID_DISTANCE_SENSOR: {
@@ -121,7 +226,15 @@ extern "C" void il_mavlink_rx_byte(uint8_t c)
 			break;
 		}
 		laser_samples++;
-		il_on_laser_sample(d.current_distance / 100.0f, att_roll, att_pitch);
+		float roll, pitch;
+		{
+			k_spinlock_key_t key = k_spin_lock(&att_lock);
+
+			roll = att_roll;
+			pitch = att_pitch;
+			k_spin_unlock(&att_lock, key);
+		}
+		il_on_laser_sample(d.current_distance / 100.0f, roll, pitch);
 		break;
 	}
 	default:

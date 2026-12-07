@@ -1,0 +1,64 @@
+# ArduCopter parameters for the indoor drone: StellarH7V2 flight controller,
+# XIAO nRF54L15 (BLE Channel Sounding position), SEN0648 laser down, MicoAir MTF-02 optical flow,
+# external compass on I2C. Load in Mission Planner: Config -> Full Parameter List -> Load from file,
+# then "Write Params" and reboot. Written for ArduCopter 4.5 / 4.6; check every name in the
+# full parameter list of YOUR firmware (a name that does not exist is skipped by Mission Planner).
+# Wiring and the reasons for every value: docs/drone_setup.md
+#
+# ---- XIAO nRF54L15 on UART1 (TX1/RX1): position in, attitude + laser out ----
+SERIAL1_PROTOCOL,2
+SERIAL1_BAUD,115
+# ATTITUDE (EXTRA1) and DISTANCE_SENSOR (EXTRA3) to the XIAO at 10 Hz; the XIAO also asks for
+# them with MAV_CMD_SET_MESSAGE_INTERVAL if they do not come
+SR1_EXTRA1,10
+SR1_EXTRA3,10
+#
+# ---- MicoAir MTF-02 on UART2 (TX2/RX2), MAVLink mode, mav_id changed to 200 in MicoAssistant ----
+SERIAL2_PROTOCOL,2
+SERIAL2_BAUD,115
+# bit 10: do not forward MAVLink to/from this port (the flow sensor's own messages stay here)
+SERIAL2_OPTIONS,1024
+FLOW_TYPE,5
+# mounting: arrow of the sensor towards the nose = 0; change if the flow/attitude check fails
+FLOW_ORIENT_YAW,0
+#
+# ---- SEN0648 (TOFSense F2P) on UART3 (TX3/RX3), set to UART / active / 230400 with NAssistant ----
+SERIAL3_PROTOCOL,9
+SERIAL3_BAUD,230
+RNGFND1_TYPE,37
+RNGFND1_ORIENT,25
+# ArduCopter 4.6 names (meters). On 4.5 use RNGFND1_MIN_CM,5 and RNGFND1_MAX_CM,800
+RNGFND1_MIN,0.05
+RNGFND1_MAX,8
+# the MTF-02's own lidar is NOT used as a rangefinder
+RNGFND2_TYPE,0
+#
+# ---- Position from the beacons: VISION_POSITION_ESTIMATE from the XIAO ----
+VISO_TYPE,1
+# the BLE position is late (distances are measured one beacon after another)
+VISO_DELAY_MS,250
+VISO_POS_M_NSE,0.3
+#
+# ---- EKF3 sources: position = beacons, velocity = optical flow, height = baro (+ rangefinder
+#      surface tracking), yaw = compass ----
+AHRS_EKF_TYPE,3
+EK3_ENABLE,1
+EK3_SRC1_POSXY,6
+EK3_SRC1_VELXY,5
+EK3_SRC1_POSZ,1
+EK3_SRC1_VELZ,0
+EK3_SRC1_YAW,1
+#
+# ---- Compass indoors: magnetic north, as the bearing of the beacon x axis is measured
+#      (CONFIG_IL_FRAME_X_BEARING_DEG with a phone compass set to magnetic north) ----
+COMPASS_ENABLE,1
+COMPASS_AUTODEC,0
+COMPASS_DEC,0
+#
+# ---- No GPS indoors ----
+# ArduCopter 4.6 name; on 4.5 it is GPS_TYPE,0
+GPS1_TYPE,0
+#
+# ---- Safety: land if the EKF loses the position ----
+FS_EKF_ACTION,1
+FS_EKF_THRESH,0.8
