@@ -57,6 +57,9 @@
 #include "il_beacon.h"
 #include "il_cmd.h"
 #include "mavlink_bridge.h"
+#include "il_app.h"
+#include "il_tof.h"
+#include "il_telem.h"
 
 #include <dk_buttons_and_leds.h>
 #include "led_status.h"
@@ -254,6 +257,12 @@ static uint16_t m_n_iqs[CONFIG_BT_RAS_MAX_ANTENNA_PATHS][CS_DE_NUM_CHANNELS];
 static cs_de_report_t m_cs_de_report;
 
 static uint8_t setup_status; /* HCI status of the last setup callback */
+/* ---- Ranging rate statistics ($RAT, every 5 s) ---- */
+static struct {
+	uint32_t turns, ok, timeouts, procedures, aborted, positions;
+	int64_t since_ms;
+} rate;
+
 static uint8_t last_subevent_abort_reason;  /* for the "aborted" warning */
 static uint8_t last_procedure_abort_reason;
 static bool procedure_enabled_state;
@@ -526,7 +535,9 @@ static void ranging_data_cb(struct bt_conn *conn, uint16_t ranging_counter, int 
 		return;
 	}
 
+	rate.procedures++;
 	if (latest_local_steps.len == 0) {
+		rate.aborted++;
 		LOG_DBG("B%u: all subevents of ranging counter %u were aborted "
 			"(subevent reason 0x%x, procedure reason 0x%x)", b->id, ranging_counter,
 			last_subevent_abort_reason, last_procedure_abort_reason);
@@ -901,8 +912,8 @@ BT_CONN_CB_DEFINE(conn_cb) = {
  * aborted, reason 0x3). Different intervals make the offset drift, so a conflict
  * only happens now and then.
  */
-#define ACL_CONN_INTERVAL_BASE 0x20 /* 40 ms */
-#define ACL_CONN_INTERVAL_STEP 4    /* +5 ms per beacon */
+#define ACL_CONN_INTERVAL_BASE CONFIG_IL_ACL_INTERVAL      /* default 32 = 40 ms */
+#define ACL_CONN_INTERVAL_STEP CONFIG_IL_ACL_INTERVAL_STEP /* default 4 = +5 ms per beacon */
 
 static uint16_t acl_interval_for(const struct beacon *b)
 {
@@ -1063,6 +1074,32 @@ static void device_found(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 
 static void cs_config_get(struct bt_le_cs_create_config_params *config_params);
 
+/* CONFIG_IL_CS_CHANNEL_STEP = n > 1: keep only every n-th of the 72 CS channels. A procedure
+ * gets n times shorter (fewer steps, less ranging data to transfer), the bandwidth stays the
+ * same (2404..2478 MHz), so the resolution of the distance stays the same. The IFFT of the
+ * thinned spectrum has a copy of the peak 150/n m further away; cs_de takes the shortest
+ * strong path, so indoors (< 20 m) the copy is never chosen.
+ */
+static void thin_channel_map(uint8_t channel_map[10])
+{
+	if (CONFIG_IL_CS_CHANNEL_STEP <= 1) {
+		return;
+	}
+	int kept = 0;
+
+	for (int ch = 0; ch < 80; ch++) {
+		if (!BT_LE_CS_CHANNEL_BIT_GET(channel_map, ch)) {
+			continue;
+		}
+		if ((ch % CONFIG_IL_CS_CHANNEL_STEP) != 0) {
+			BT_LE_CS_CHANNEL_BIT_SET_VAL(channel_map, ch, 0);
+		} else {
+			kept++;
+		}
+	}
+	LOG_INF("CS channel map: %d channels (every %d.)", kept, CONFIG_IL_CS_CHANNEL_STEP);
+}
+
 static int setup_beacon_cs(struct beacon *b)
 {
 	static struct bt_gatt_exchange_params mtu_exchange_params = {.func = mtu_exchange_cb};
@@ -1123,6 +1160,7 @@ static int setup_beacon_cs(struct beacon *b)
 
 	cs_config_get(&config_params);
 	bt_le_cs_set_valid_chmap_bits(config_params.channel_map);
+	thin_channel_map(config_params.channel_map);
 
 	SETUP_CALL(bt_le_cs_create_config(b->conn, &config_params,
 					  BT_LE_CS_CREATE_CONFIG_CONTEXT_LOCAL_AND_REMOTE),
@@ -1134,7 +1172,13 @@ static int setup_beacon_cs(struct beacon *b)
 
 	/* scale factor of conn_interval units to proc_interval units is 1.25/0.625 = 2 */
 	const uint16_t acl_interval_in_proc_interval_units = acl_interval_for(b) * 2;
-	const uint16_t desired_procedure_interval = realtime_rd ? 5 : 10;
+	/* CONFIG_IL_CS_PROCEDURE_INTERVAL = 0: 5 connection events with real-time ranging data,
+	 * 10 with on-demand (the data of a procedure has to be fetched in between).
+	 */
+	const uint16_t desired_procedure_interval =
+		CONFIG_IL_CS_PROCEDURE_INTERVAL > 0
+			? MAX(CONFIG_IL_CS_PROCEDURE_INTERVAL, realtime_rd ? 2 : 4)
+			: (realtime_rd ? 5 : 10);
 	const uint16_t desired_max_procedure_length =
 		acl_interval_in_proc_interval_units * (desired_procedure_interval - 1);
 
@@ -1254,6 +1298,8 @@ static void ranging_turn(struct beacon *b)
 {
 	int err;
 
+	rate.turns++;
+
 	/* Fresh state for the shared step buffers */
 	net_buf_simple_reset(&latest_local_steps);
 	net_buf_simple_reset(&latest_peer_steps);
@@ -1322,8 +1368,10 @@ static void ranging_turn(struct beacon *b)
 
 	if (b->new_estimates == 0) {
 		b->status = IL_STATUS_TIMEOUT;
+		rate.timeouts++;
 		return;
 	}
+	rate.ok++;
 
 	bool valid;
 	float d = calibrated_distance(b, &valid);
@@ -1422,6 +1470,66 @@ static void print_nmea(const char *body)
 	printk("$%s*%02X\r\n", body, nmea_checksum(body));
 	k_mutex_unlock(&print_lock);
 }
+
+static void print_rate_stats(void)
+{
+	const int64_t now = k_uptime_get();
+	const int64_t dt = now - rate.since_ms;
+	char body[96];
+
+	if (dt < 5000) {
+		return;
+	}
+	/* $RAT,<positions/s x10>,<turns>,<ok>,<timeouts>,<CS procedures>,<aborted>,<ms per turn> */
+	snprintk(body, sizeof(body), "RAT,%u,%u,%u,%u,%u,%u,%u",
+		 (unsigned int)(rate.positions * 10000 / dt), rate.turns, rate.ok, rate.timeouts,
+		 rate.procedures, rate.aborted,
+		 rate.turns ? (unsigned int)(dt / rate.turns) : 0);
+	print_nmea(body);
+	memset(&rate, 0, sizeof(rate));
+	rate.since_ms = now;
+}
+
+void il_print_nmea(const char *body)
+{
+	print_nmea(body);
+}
+
+/* ---- Latest position, for the ToF thread (il_app.h) ---- */
+static struct k_spinlock pose_lock;
+static struct il_pose latest_pose;
+
+void il_pose_get(struct il_pose *out)
+{
+	k_spinlock_key_t key = k_spin_lock(&pose_lock);
+
+	*out = latest_pose;
+	out->mode = il_track_mode();
+	k_spin_unlock(&pose_lock, key);
+}
+
+static void pose_set(bool valid, float x, float y, float z)
+{
+	k_spinlock_key_t key = k_spin_lock(&pose_lock);
+
+	latest_pose.valid = valid;
+	if (valid) {
+		latest_pose.x_m = x;
+		latest_pose.y_m = y;
+		latest_pose.z_m = z;
+		latest_pose.t_ms = k_uptime_get();
+	}
+	k_spin_unlock(&pose_lock, key);
+}
+
+int il_frame_bearing_deg(void)
+{
+	return CONFIG_IL_FRAME_X_BEARING_DEG;
+}
+
+/* last laser result, for the POS telemetry frame */
+static volatile uint8_t last_surface;
+static volatile int32_t last_laser_h_mm;
 
 static void print_measurement(const struct beacon *b)
 {
@@ -1637,6 +1745,10 @@ static void print_mode(void)
 	}
 	snprintk(body, sizeof(body), "MOD,%s,%d", mode == IL_MODE_DRONE ? "DRONE" : "CAR", used);
 	print_nmea(body);
+	/* $CFG,<compass bearing of the x axis, deg>,<ToF on>,<BLE telemetry on> */
+	snprintk(body, sizeof(body), "CFG,%d,%d,%d", CONFIG_IL_FRAME_X_BEARING_DEG,
+		 IS_ENABLED(CONFIG_IL_TOF) ? 1 : 0, IS_ENABLED(CONFIG_IL_BLE_TELEMETRY) ? 1 : 0);
+	print_nmea(body);
 }
 
 /* From the console ($MODE,...), UART thread. */
@@ -1675,6 +1787,9 @@ void il_on_laser_sample(float range_m, float roll_rad, float pitch_rad)
 		return;
 	}
 
+	last_surface = (uint8_t)r.surface;
+	last_laser_h_mm = (int32_t)lroundf(r.laser_h_m * 1000.0f);
+
 	if (now - last_hgt_ms >= 500) {
 		last_hgt_ms = now;
 		snprintk(body, sizeof(body), "HGT,%u,%d,%d,%d,%d", (uint32_t)now,
@@ -1689,6 +1804,9 @@ void il_on_laser_sample(float range_m, float roll_rad, float pitch_rad)
 			 (int)lroundf(r.x_m * 1000.0f), (int)lroundf(r.y_m * 1000.0f),
 			 (int)lroundf(r.obstacle_h_m * 1000.0f));
 		print_nmea(body);
+		il_telem_obs((uint32_t)now, (int32_t)lroundf(r.x_m * 1000.0f),
+			     (int32_t)lroundf(r.y_m * 1000.0f),
+			     (int32_t)lroundf(r.obstacle_h_m * 1000.0f));
 		if (r.new_obstacle) {
 			LOG_INF("Obstacle below: %d mm high at x=%d y=%d mm",
 				(int)lroundf(r.obstacle_h_m * 1000.0f), (int)lroundf(r.x_m * 1000.0f),
@@ -1813,9 +1931,16 @@ static void compute_and_print_position(void)
 		il_mavlink_send_position(f.x_m, f.y_m, f.z_m, sigma_xy, sigma_z);
 	}
 
+	pose_set(status == IL_POS_OK, f.x_m, f.y_m, f.z_m);
+	if (status == IL_POS_OK) {
+		rate.positions++;
+	}
+
 	snprintk(body, sizeof(body), "POS,%u,%u,%d,%d,%d,%u", pos_seq++, k_uptime_get_32(), x_mm,
 		 y_mm, z_mm, (unsigned int)status);
 	print_nmea(body);
+	il_telem_pos(k_uptime_get_32(), x_mm, y_mm, z_mm, (uint8_t)status,
+		     (uint8_t)il_track_mode(), last_surface, last_laser_h_mm);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2049,6 +2174,9 @@ int main(void)
 	dk_leds_init();
 	led_status_init(); /* LED on from here: the board has power and runs */
 	(void)il_mavlink_init(); /* no-op without CONFIG_IL_MAVLINK (beacons) */
+#if defined(CONFIG_IL_MAVLINK)
+	il_mavlink_set_frame_bearing(CONFIG_IL_FRAME_X_BEARING_DEG);
+#endif
 
 	il_track_init(MOBILE_Z_MM / 1000.0f);
 	il_track_set_mode(IS_ENABLED(CONFIG_IL_DEFAULT_MODE_DRONE) ? IL_MODE_DRONE : IL_MODE_CAR);
@@ -2080,6 +2208,8 @@ int main(void)
 	layout_ready = true;
 	il_cmd_init(); /* $MODE / $LSR commands, laser from the flight controller */
 	print_mode();
+	il_tof_start();   /* forward VL53L7CX (CONFIG_IL_TOF) */
+	il_telem_start(); /* BLE telemetry for the Raspberry Pi (CONFIG_IL_BLE_TELEMETRY) */
 
 	/* Startup: wait (up to ~15 s) until every beacon is connected */
 	int64_t startup_deadline = k_uptime_get() + 15000;
@@ -2115,9 +2245,16 @@ int main(void)
 			print_measurement(b);
 			compute_and_print_position();
 		}
+		print_rate_stats();
 
-		/* Try to (re)connect a missing beacon, short scan so ranging is not blocked */
-		if (connected_count() < NUM_BEACONS) {
+		/* Try to (re)connect a missing beacon, short scan so ranging is not blocked.
+		 * With enough beacons for a position (fast profile) only every 5th round, so a
+		 * beacon that is switched off does not cost 300 ms every round.
+		 */
+		const bool enough = connected_count() >= 3;
+
+		if (connected_count() < NUM_BEACONS &&
+		    (!enough || !IS_ENABLED(CONFIG_IL_FAST_RECONNECT_SPARSE) || round % 5 == 0)) {
 			connect_one_missing_beacon(connected_count() == 0 ? 3000 : 300);
 		}
 	}

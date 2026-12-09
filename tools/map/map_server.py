@@ -15,8 +15,21 @@ What it reads from the serial output:
     $MOD,<CAR|DRONE>,<beacons used>*<XX>                     current mode
     $HGT,<t_ms>,<laser_h_mm>,<surface_mm>,<surface>,<z_mm>*<XX>   laser height (drone)
     $OBS,<seq>,<t_ms>,<x_mm>,<y_mm>,<h_mm>*<XX>              obstacle under the drone
+    $CFG,<x_bearing_deg>,<tof>,<ble>*<XX>                    compass bearing of the x axis
+    $TOF,<seq>,<t>,<x>,<y>,<z>,<yaw_cdeg|->,<pos_ok>,<o0>,<f0>,...,<o7>,<f7>*<XX>
+                                                             forward ToF scan (8 sectors)
+    $RAT,<pos/s x10>,<turns>,<ok>,<timeouts>,<procedures>,<aborted>,<ms/turn>*<XX>
+                                                             ranging speed, every 5 s
 Lines with a wrong checksum are ignored. A "*** Booting" line (board restart) clears the map
 (the obstacles are kept: they are a map of the room, not of one run).
+
+Two vehicles, two maps: the positions, trails and obstacles of the car and of the drone are
+kept apart (the page shows "Машинка", "Дрон" or both). The forward ToF scans build an obstacle
+grid per vehicle (obstacle_map.py): obstacles are marked static or moving, and the static
+ones are saved to --map-file, so the map of the room survives a restart.
+
+Sources: the USB serial port of the node on the car (--port) and / or the BLE telemetry of
+the node on the drone (--ble, ble_receiver.py, the Pi's own Bluetooth). Both can run at once.
 
 Mode (car / drone): the page has a switch; the server sends "$MODE,CAR" / "$MODE,DRONE" to
 the board and repeats it if the board restarts with another mode. CAR ignores the 4th beacon.
@@ -29,6 +42,8 @@ Usage:
     python map_server.py --replay run.log      # play back a saved log (no board needed)
     python map_server.py --demo                # made-up data (no board needed)
     python map_server.py --port /dev/ttyACM0 --tcp 5000   # + the text of pi_receiver.py on :5000
+    python map_server.py --ble                 # drone: BLE telemetry only (Pi on the ground)
+    python map_server.py --port /dev/ttyACM0 --ble        # car on USB + drone over BLE
 
 Only one program can open the serial port at a time: close other serial terminals first.
 """
@@ -46,6 +61,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import obstacle_map as om
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 BAUD = 115200
 TRAIL_LEN = 200
@@ -53,6 +70,8 @@ TRAIL_LEN = 200
 POS_STATUS = {0: "ok", 1: "мало маяків", 2: "погана геометрія / розкладка"}
 SURFACE = {0: "невідомо", 1: "підлога", 2: "перешкода"}
 MAX_OBSTACLES = 2000
+VEHICLES = ("car", "drone")
+DEFAULT_MAP_FILE = os.path.join(os.path.expanduser("~"), ".il_map", "obstacles.json")
 RNG_STATUS = {0: "ok", 1: "немає оцінки", 2: "таймаут", 3: "не підключений"}
 
 RE_BEACON = re.compile(r"Beacon IL_B(\d+) at x=(-?\d+) y=(-?\d+) z=(-?\d+) mm")
@@ -68,8 +87,19 @@ class State:
     def __init__(self):
         self.lock = threading.Lock()
         self.clients = []          # one queue per open page
-        self.obstacles = []        # [{x, y, h, t}] in mm; kept across board restarts
+        self.obstacles = []        # [{x, y, h, t, v}] in mm; kept across board restarts
         self.desired_mode = None   # "car" / "drone" chosen on the page
+        # per vehicle, kept across board restarts: obstacle grid, last position, trail, heading
+        self.grids = {v: om.ObstacleGrid() for v in VEHICLES}
+        self.veh = {v: {"pos": None, "trail": [], "heading": None} for v in VEHICLES}
+        self.heading_track = {v: om.HeadingFromTrack() for v in VEHICLES}
+        self.grid_dirty = set()
+        self.frame_bearing = None        # from $CFG
+        self.frame_bearing_override = None  # --x-bearing
+        self.src_mode = {}               # "usb" / "ble" -> "car" / "drone"
+        self.tof_skipped = {v: 0 for v in VEHICLES}
+        self.ble_status = None
+        self.rate = None                 # last $RAT (ranging speed)
         self.reset()
 
     def reset(self):
@@ -100,9 +130,19 @@ class State:
             "desired_mode": self.desired_mode,
             "height": self.height,
             "obstacles": self.obstacles,
+            "vehicles": self.veh,
+            "grids": {v: g.export() for v, g in self.grids.items()},
+            "frame_bearing": self.bearing(),
+            "ble_status": self.ble_status,
+            "rate": self.rate,
             "can_send": SERIAL.connected() or DEMO_MODE[0] is not None,
             "server_time": time.time(),
         }
+
+    def bearing(self):
+        if self.frame_bearing_override is not None:
+            return self.frame_bearing_override
+        return self.frame_bearing
 
     def publish(self, msg):
         data = json.dumps(msg, ensure_ascii=False)
@@ -246,13 +286,47 @@ def nmea_ok(line):
     return got == want
 
 
-def handle_line(line):
+def vehicle_of(src):
+    """Which vehicle a line belongs to: the mode its source reported last."""
+    with STATE.lock:
+        return STATE.src_mode.get(src) or STATE.mode or STATE.desired_mode or "car"
+
+
+def handle_tof(f, src):
+    """$TOF,seq,t,x,y,z,yaw|-,pos_ok,o0,f0,...,o7,f7 -> obstacle grid of that vehicle."""
+    if len(f) < 8 + 2 * om.SECTORS:
+        return
+    v = vehicle_of(src)
+    x, y = int(f[3]) / 1000.0, int(f[4]) / 1000.0
+    yaw = None if f[6] in ("", "-") else int(f[6]) / 100.0
+    pos_ok = f[7] == "1"
+    sectors = [(int(f[8 + 2 * k]) / 1000.0, int(f[9 + 2 * k]) / 1000.0)
+               for k in range(om.SECTORS)]
+    now = time.time()
+    with STATE.lock:
+        bearing = STATE.bearing()
+        if not pos_ok:
+            STATE.tof_skipped[v] += 1
+            return
+        if yaw is not None and bearing is not None:
+            heading = om.heading_from_compass(yaw, bearing)
+        else:
+            heading = STATE.heading_track[v].heading  # car: driving direction
+        if heading is None:
+            STATE.tof_skipped[v] += 1
+            return
+        STATE.veh[v]["heading"] = heading
+        STATE.grids[v].add_scan(now, x, y, heading, sectors)
+        STATE.grid_dirty.add(v)
+
+
+def handle_line(line, src="usb"):
     line = line.strip()
     if not line:
         return
     STATE.last_line_time = time.time()
 
-    if "*** Booting" in line:
+    if "*** Booting" in line and src == "usb":
         tcp_text("raw", line=line)
         with STATE.lock:
             src = STATE.source
@@ -272,11 +346,19 @@ def handle_line(line):
                 pos = {"seq": int(f[1]), "t_ms": int(f[2]), "x": int(f[3]), "y": int(f[4]),
                        "z": int(f[5]), "status": int(f[6]),
                        "status_text": POS_STATUS.get(int(f[6]), "?"), "rx": time.time()}
+                v = vehicle_of(src)
+                pos["vehicle"] = v
                 with STATE.lock:
                     STATE.pos = pos
+                    veh = STATE.veh[v]
+                    veh["pos"] = pos
                     if pos["status"] == 0:
                         STATE.trail.append([pos["x"], pos["y"]])
                         del STATE.trail[:-TRAIL_LEN]
+                        veh["trail"].append([pos["x"], pos["y"]])
+                        del veh["trail"][:-TRAIL_LEN * 3]
+                        STATE.heading_track[v].add(time.time(), pos["x"] / 1000.0,
+                                                   pos["y"] / 1000.0)
                 STATE.publish({"type": "pos", "pos": pos})
                 tcp_text("pos", pos)
             elif f[0] == "RNG" and len(f) >= 6:
@@ -290,6 +372,10 @@ def handle_line(line):
             elif f[0] == "MOD" and len(f) >= 2:
                 mode = f[1].lower()
                 used = int(f[2]) if len(f) >= 3 and f[2] else None
+                with STATE.lock:
+                    STATE.src_mode[src] = mode
+                if src != "usb" and SERIAL.connected():
+                    return  # the switch on the page belongs to the board on USB
                 with STATE.lock:
                     changed = STATE.mode != mode or STATE.mode_beacons != used
                     STATE.mode, STATE.mode_beacons = mode, used
@@ -306,8 +392,26 @@ def handle_line(line):
                 with STATE.lock:
                     STATE.height = hgt
                 STATE.publish({"type": "height", "height": hgt})
+            elif f[0] == "TOF":
+                handle_tof(f, src)
+            elif f[0] == "RAT" and len(f) >= 8:
+                # positions/s x10, turns, ok, timeouts, procedures, aborted, ms per turn
+                rate = {"pos_hz": int(f[1]) / 10.0, "turns": int(f[2]), "ok": int(f[3]),
+                        "timeouts": int(f[4]), "procedures": int(f[5]),
+                        "aborted": int(f[6]), "turn_ms": int(f[7])}
+                with STATE.lock:
+                    STATE.rate = rate
+                STATE.publish({"type": "rate", "rate": rate})
+            elif f[0] == "CFG" and len(f) >= 2:
+                bearing = int(f[1])
+                with STATE.lock:
+                    changed = STATE.frame_bearing != bearing
+                    STATE.frame_bearing = bearing
+                if changed:
+                    STATE.publish({"type": "cfg", "frame_bearing": STATE.bearing()})
             elif f[0] == "OBS" and len(f) >= 6:
-                obs = {"x": int(f[3]), "y": int(f[4]), "h": int(f[5]), "t": time.time()}
+                obs = {"x": int(f[3]), "y": int(f[4]), "h": int(f[5]), "t": time.time(),
+                       "v": vehicle_of(src)}
                 with STATE.lock:
                     STATE.obstacles.append(obs)
                     del STATE.obstacles[:-MAX_OBSTACLES]
@@ -350,6 +454,75 @@ def handle_line(line):
         with STATE.lock:
             STATE.layout_error = m.group(1)
         STATE.publish({"type": "layout_error", "text": m.group(1)})
+
+
+# --------------------------------------------------------------------------------------
+# Obstacle grids: publish to the pages, save to disk
+# --------------------------------------------------------------------------------------
+
+MAP_FILE = [None]
+
+
+def load_map(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as e:
+        print(f"Map file {path}: {e} (starting with an empty map)")
+        return
+    with STATE.lock:
+        for v in VEHICLES:
+            if v in d.get("grids", {}):
+                STATE.grids[v].load_json(d["grids"][v])
+        STATE.obstacles = d.get("laser_obstacles", [])[-MAX_OBSTACLES:]
+    n = {v: len(d.get("grids", {}).get(v, {}).get("static", [])) for v in VEHICLES}
+    print(f"Loaded the saved map {path}: static cells {n}, "
+          f"{len(STATE.obstacles)} laser obstacles")
+
+
+def save_map(path):
+    with STATE.lock:
+        d = {"saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+             "grids": {v: g.to_json() for v, g in STATE.grids.items()},
+             "laser_obstacles": STATE.obstacles}
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(d, fh)
+    os.replace(tmp, path)  # never a half-written file
+
+
+def grid_loop():
+    """Every 0.5 s: send the changed grids to the pages; every 10 s: save the map."""
+    last_save = time.time()
+    while True:
+        time.sleep(0.5)
+        with STATE.lock:
+            dirty, STATE.grid_dirty = STATE.grid_dirty, set()
+            msgs = [{"type": "grid", "vehicle": v, "grid": STATE.grids[v].export(),
+                     "heading": STATE.veh[v]["heading"], "skipped": STATE.tof_skipped[v]}
+                    for v in dirty]
+        for m in msgs:
+            STATE.publish(m)
+        if MAP_FILE[0] and time.time() - last_save > 10:
+            last_save = time.time()
+            try:
+                save_map(MAP_FILE[0])
+            except OSError as e:
+                print(f"Saving the map failed: {e}")
+
+
+def run_ble(adapter):
+    import ble_receiver
+
+    def status(text):
+        with STATE.lock:
+            STATE.ble_status = text
+        STATE.publish({"type": "ble_status", "text": text})
+
+    ble_receiver.run(lambda line: handle_line(line, src="ble"), adapter, status)
 
 
 # --------------------------------------------------------------------------------------
@@ -428,8 +601,20 @@ def run_demo():
             cs ^= ord(ch)
         return f"${body}*{cs:02X}"
 
+    import sim_room
+
     beacons = {1: (0, 0, 300), 2: (2500, 0, 300), 3: (1478, 1575, 300), 4: (1250, 600, 2300)}
     box = (900, 300, 1500, 800, 700)  # x0, y0, x1, y1, height (mm)
+    # the room around the beacons (m) and the box as a wall-less block for the ToF
+    room = [(-1.2, -1.0, 3.8, -1.0), (3.8, -1.0, 3.8, 2.6), (3.8, 2.6, -1.2, 2.6),
+            (-1.2, 2.6, -1.2, -1.0)]
+    bx0, by0, bx1, by1 = (v / 1000 for v in box[:4])
+    box_segs = [(bx0, by0, bx1, by0), (bx1, by0, bx1, by1), (bx1, by1, bx0, by1),
+                (bx0, by1, bx0, by0)]
+    rng = random.Random(3)
+    tof_seq = 0
+    bearing = 30  # demo: the x axis points 30 deg east of north
+    handle_line(nmea(f"CFG,{bearing},1,0"))
     for bid, (x, y, z) in beacons.items():
         handle_line(f"I: Beacon IL_B{bid} at x={x} y={y} z={z} mm")
     seq = pos_seq = obs_seq = 0
@@ -470,6 +655,23 @@ def run_demo():
                     handle_line(nmea(f"OBS,{obs_seq},{int(t * 1000)},{int(x)},{int(y)},"
                                      f"{int(below + random.gauss(0, 20))}"))
                     obs_seq += 1
+            # forward ToF: heading = direction of motion; a person walks across the room
+            if True:
+                hd = math.atan2(450 / 4 * math.cos(t / 4), -700 / 6 * math.sin(t / 6))
+                person_y = 1.0 + 1.4 * math.sin(t / 3.0)
+                circles = [(3.2, person_y, 0.2)]
+                sec = sim_room.scan(x / 1000, y / 1000, hd, room + box_segs, circles, rng)
+                if mode == "drone":
+                    yaw = int(round((bearing - math.degrees(hd)) * 100)) % 36000
+                    yaw_txt = str(yaw)
+                else:
+                    yaw_txt = "-"  # car: the server takes the driving direction
+                body = (f"TOF,{tof_seq},{int(t * 1000)},{int(x + jx)},{int(y + jy)},{int(z)},"
+                        f"{yaw_txt},1")
+                for o, fr in sec:
+                    body += f",{int(o * 1000)},{int(fr * 1000)}"
+                handle_line(nmea(body))
+                tof_seq += 1
             time.sleep(0.5)
 
 
@@ -518,9 +720,19 @@ class Handler(BaseHTTPRequestHandler):
             sent = request_mode(mode)
             self.reply_json({"ok": True, "sent": sent})
         elif self.path == "/obstacles/clear":
+            which = body.get("vehicle")
+            vs = [which] if which in VEHICLES else list(VEHICLES)
             with STATE.lock:
-                STATE.obstacles = []
-            STATE.publish({"type": "obstacles_cleared"})
+                STATE.obstacles = [o for o in STATE.obstacles if o.get("v") not in vs]
+                for v in vs:
+                    STATE.grids[v].clear()
+                    STATE.grid_dirty.add(v)
+            if MAP_FILE[0]:
+                try:
+                    save_map(MAP_FILE[0])
+                except OSError:
+                    pass
+            STATE.publish({"type": "obstacles_cleared", "vehicles": vs})
             self.reply_json({"ok": True})
         else:
             self.send_error(404)
@@ -593,6 +805,16 @@ def main():
     src.add_argument("--port", help="serial port of the mobile node (COM24, /dev/ttyACM0, ...)")
     src.add_argument("--replay", metavar="LOG", help="play back a saved serial log")
     src.add_argument("--demo", action="store_true", help="made-up data, no board needed")
+    ap.add_argument("--ble", action="store_true",
+                    help="also receive the drone's BLE telemetry with this computer's Bluetooth "
+                         "(pip install bleak); alone: no serial port is opened")
+    ap.add_argument("--ble-adapter", help="Bluetooth adapter for --ble (default: hci0)")
+    ap.add_argument("--x-bearing", type=float, metavar="DEG",
+                    help="compass bearing of the beacon x axis (B1 -> B2), overrides the "
+                         "firmware's CONFIG_IL_FRAME_X_BEARING_DEG")
+    ap.add_argument("--map-file", default=DEFAULT_MAP_FILE,
+                    help=f"where the obstacle map is saved (default {DEFAULT_MAP_FILE}); "
+                         "'' = do not save")
     ap.add_argument("--speed", type=float, default=1.0, help="replay speed (0 = no delays)")
     ap.add_argument("--http-port", type=int, default=8000)
     ap.add_argument("--tcp", type=int, metavar="PORT",
@@ -605,15 +827,31 @@ def main():
     if args.tcp:
         TCP = TcpText(args.tcp)
 
+    if args.x_bearing is not None:
+        STATE.frame_bearing_override = args.x_bearing
+    if args.map_file and not args.demo and not args.replay:
+        MAP_FILE[0] = args.map_file
+        load_map(args.map_file)
+
     if args.demo:
         DEMO_MODE[0] = "car"
         STATE.desired_mode = "car"
         target, targs = run_demo, ()
     elif args.replay:
         target, targs = run_replay, (args.replay, args.speed)
+    elif args.ble and not args.port:
+        target = None  # drone only: no serial port
+        STATE.source = "BLE"
+        STATE.desired_mode = "drone"
     else:
         target, targs = run_serial, (args.port or find_port(),)
-    threading.Thread(target=target, args=targs, daemon=True).start()
+    if target:
+        threading.Thread(target=target, args=targs, daemon=True).start()
+    if args.ble:
+        threading.Thread(target=run_ble, args=(args.ble_adapter,), daemon=True).start()
+        if target:
+            STATE.source += " + BLE"
+    threading.Thread(target=grid_loop, daemon=True).start()
 
     server = Server(("0.0.0.0", args.http_port), Handler)
     print(f"Map: http://localhost:{args.http_port}")

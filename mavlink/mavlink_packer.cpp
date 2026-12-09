@@ -16,6 +16,11 @@ constexpr uint8_t TYPE      = MAV_TYPE_ONBOARD_CONTROLLER;
 
 namespace MavlinkPacker {
 
+static float g_frame_bearing_deg = 0.0f;
+
+void set_frame_bearing_deg(float deg) { g_frame_bearing_deg = deg; }
+float frame_bearing_deg() { return g_frame_bearing_deg; }
+
 uint16_t pack_heartbeat(uint8_t* buf) {
     mavlink_message_t msg;
     mavlink_msg_heartbeat_pack(SYS_ID, COMP_ID, &msg,

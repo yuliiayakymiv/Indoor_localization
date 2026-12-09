@@ -10,6 +10,8 @@
     --grid: #eceff4; --axis: #b9c0cc; --beacon: #3b6fd8; --pos: #1f9d55; --pos-old: #9aa3b2;
     --trail: rgba(31, 157, 85, .35); --range: rgba(59, 111, 216, .22); --warn-bg: #fff4e0;
     --warn: #8a5a00; --bad: #c0392b; --obstacle: #d9822b; --accent: #3b6fd8;
+    --static: #6b4f2a; --tentative: rgba(217, 130, 43, .45); --moving: #e0313b;
+    --fan-free: rgba(31, 157, 85, .10); --drone: #8e44ad;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -17,6 +19,8 @@
       --grid: #1f2530; --axis: #3a4354; --beacon: #6f9bff; --pos: #3ccf7a; --pos-old: #5c6577;
       --trail: rgba(60, 207, 122, .35); --range: rgba(111, 155, 255, .25); --warn-bg: #3a2e14;
       --warn: #f0c36a; --bad: #ff7b6b; --obstacle: #f0a050; --accent: #6f9bff;
+      --static: #d8b27a; --tentative: rgba(240, 160, 80, .45); --moving: #ff5a5f;
+      --fan-free: rgba(60, 207, 122, .12); --drone: #c39bff;
     }
   }
   * { box-sizing: border-box; }
@@ -57,6 +61,8 @@
   .seg button.pending { background: color-mix(in srgb, var(--accent) 35%, var(--panel)); }
   .seg button:disabled { opacity: .5; cursor: default; }
   td.off { color: var(--muted); }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px;
+    vertical-align: -1px; }
   .drone-only { display: none; }
   body.drone .drone-only { display: block; }
   @media (max-width: 760px) {
@@ -72,6 +78,7 @@
     <span class="seg" id="modeSeg" title="CAR: 2D, маяки B1-B3 (4-й ігнорується). DRONE: 3D, усі маяки + лазер.">
       <button data-mode="car">Машинка</button><button data-mode="drone">Дрон</button>
     </span>
+    <label style="margin:0" title="Показати на одній карті і машинку, і дрон"><input type="checkbox" id="showBoth"> разом</label>
     <span id="live" class="pill">немає з'єднання</span>
     <span class="xy" id="xy">X —  Y —</span>
     <span class="muted" id="posinfo"></span>
@@ -89,13 +96,18 @@
         <h2>Висота (лазер)</h2>
         <table id="height"><tbody></tbody></table>
       </div>
+      <h2>Перешкоди спереду (ToF)</h2>
+      <table id="tofinfo"><tbody></tbody></table>
       <h2>Показувати</h2>
       <label><input type="checkbox" id="showRanges" checked> кола відстаней</label>
       <label><input type="checkbox" id="showTrail" checked> слід</label>
-      <label><input type="checkbox" id="showObstacles" checked> <span>перешкоди (<span id="obsCount">0</span>)</span></label>
+      <label><input type="checkbox" id="showObstacles" checked> <span>перешкоди під дроном (<span id="obsCount">0</span>)</span></label>
+      <label><input type="checkbox" id="showGrid" checked> карта перешкод (ToF)</label>
+      <label><input type="checkbox" id="showFan" checked> поточний огляд сенсора</label>
       <p><button id="clearTrail">Очистити слід</button>
          <button id="clearObstacles">Очистити перешкоди</button></p>
       <p class="muted" id="layoutinfo"></p>
+      <p class="muted" id="cfginfo"></p>
     </aside>
   </main>
 </div>
@@ -104,7 +116,10 @@
   const S = { beacons: {}, pos: null, trail: [], ranges: {}, layout_error: null,
               layout_info: null, source: "", lastMsg: 0, mode: null, desired_mode: null,
               mode_beacons: null, height: null, obstacles: [], can_send: false,
-              pendingMode: null, pendingSince: 0 };
+              pendingMode: null, pendingSince: 0,
+              grids: {}, vehicles: { car: { pos: null, trail: [], heading: null },
+                                     drone: { pos: null, trail: [], heading: null } },
+              frame_bearing: null, ble_status: null };
   const CAR_BEACONS = 3; // CAR mode uses B1..B3, the 4th beacon is ignored
   const cv = document.getElementById("map"), ctx = cv.getContext("2d");
   const $ = id => document.getElementById(id);
@@ -117,13 +132,17 @@
       if ("ranges" in p) $("showRanges").checked = p.ranges;
       if ("trail" in p) $("showTrail").checked = p.trail;
       if ("obstacles" in p) $("showObstacles").checked = p.obstacles;
+      if ("grid" in p) $("showGrid").checked = p.grid;
+      if ("fan" in p) $("showFan").checked = p.fan;
+      if ("both" in p) $("showBoth").checked = p.both;
     } catch (e) { /* storage blocked: keep defaults */ }
   }
   function prefsSave() {
     try {
       localStorage.setItem("ilmap", JSON.stringify(
         { ranges: $("showRanges").checked, trail: $("showTrail").checked,
-          obstacles: $("showObstacles").checked }));
+          obstacles: $("showObstacles").checked, grid: $("showGrid").checked,
+          fan: $("showFan").checked, both: $("showBoth").checked }));
     } catch (e) { /* ignore */ }
   }
 
@@ -136,7 +155,9 @@
           ranges: m.ranges || {}, layout_error: m.layout_error, layout_info: m.layout_info,
           source: m.source || "", mode: m.mode, desired_mode: m.desired_mode,
           mode_beacons: m.mode_beacons, height: m.height, obstacles: m.obstacles || [],
-          can_send: !!m.can_send });
+          can_send: !!m.can_send, grids: m.grids || {}, frame_bearing: m.frame_bearing,
+          ble_status: m.ble_status, rate: m.rate });
+        if (m.vehicles) S.vehicles = m.vehicles;
         // age of the last position by the server's clock (tablet and laptop clocks differ)
         if (S.pos && m.server_time) S.pos.rxLocal = Date.now() - (m.server_time - S.pos.rx) * 1000;
         break;
@@ -152,16 +173,35 @@
       case "desired_mode": S.desired_mode = m.mode; break;
       case "height": S.height = m.height; break;
       case "obstacle": S.obstacles.push(m.obstacle); S.obstacles = S.obstacles.slice(-2000); break;
-      case "obstacles_cleared": S.obstacles = []; break;
+      case "obstacles_cleared": {
+        const vs = m.vehicles || ["car", "drone"];
+        S.obstacles = S.obstacles.filter(o => !vs.includes(o.v || "drone"));
+        for (const v of vs) delete S.grids[v];
+        break;
+      }
+      case "grid":
+        S.grids[m.vehicle] = m.grid;
+        if (S.vehicles[m.vehicle]) S.vehicles[m.vehicle].heading = m.heading;
+        S.tofSkipped = S.tofSkipped || {}; S.tofSkipped[m.vehicle] = m.skipped;
+        break;
+      case "cfg": S.frame_bearing = m.frame_bearing; break;
+      case "ble_status": S.ble_status = m.text; break;
+      case "rate": S.rate = m.rate; break;
       case "beacon": S.beacons[m.id] = m.beacon; S.layout_error = null; break;
       case "layout_error": S.layout_error = m.text; break;
       case "layout_info": S.layout_info = m.text; break;
       case "rng": S.ranges[String(m.rng.beacon)] = m.rng; break;
-      case "pos":
+      case "pos": {
         S.pos = m.pos;
         S.pos.rxLocal = Date.now();
         if (m.pos.status === 0) { S.trail.push([m.pos.x, m.pos.y]); S.trail = S.trail.slice(-200); }
+        const v = S.vehicles[m.pos.vehicle || curMode()];
+        if (v) {
+          v.pos = m.pos; v.pos.rxLocal = Date.now();
+          if (m.pos.status === 0) { v.trail.push([m.pos.x, m.pos.y]); v.trail = v.trail.slice(-600); }
+        }
         break;
+      }
       case "error": S.error = m.text; break;
     }
     renderPanel();
@@ -170,6 +210,9 @@
 
   // mode the map shows: what the board reports, else what was chosen
   const curMode = () => S.mode || S.desired_mode || "car";
+  // vehicles shown on the map: the current one, or both
+  const shown = () => $("showBoth").checked ? ["car", "drone"] : [curMode()];
+  const VNAME = { car: "машинка", drone: "дрон" };
   const beaconUsed = id => curMode() === "drone" || Number(id) <= CAR_BEACONS;
 
   async function setMode(mode) {
@@ -230,7 +273,31 @@
     } else {
       hs.innerHTML = `<tr><td class="muted">лазер ще не надсилав даних</td><td></td></tr>`;
     }
-    $("obsCount").textContent = S.obstacles.length;
+    $("obsCount").textContent = S.obstacles.filter(o => shown().includes(o.v || "drone")).length;
+    const ti = [];
+    for (const v of shown()) {
+      const g = S.grids[v];
+      const n = { 1: 0, 2: 0, 3: 0 };
+      if (g) for (const c of g.cells) n[c[2]]++;
+      const cm = g ? Math.round(g.cell_m * 100) : 10;
+      const head = shown().length > 1 ? `<tr><td colspan="2"><b>${VNAME[v]}</b></td></tr>` : "";
+      const skipped = S.tofSkipped && S.tofSkipped[v] ? S.tofSkipped[v] : 0;
+      ti.push(head +
+        `<tr><td><span class="sw" style="background:${css("--static")}"></span>стійкі</td><td>${n[2]} кл.</td></tr>` +
+        `<tr><td><span class="sw" style="background:${css("--tentative")}"></span>нові (перевіряються)</td><td>${n[1]} кл.</td></tr>` +
+        `<tr><td><span class="sw" style="background:${css("--moving")}"></span>рухомі</td><td>${g ? g.moving.length : 0} об.</td></tr>` +
+        (!g ? `<tr><td class="muted" colspan="2">сканів ще немає` +
+          (v === "car" && skipped ? " (машинка ще не рушила: напрямок невідомий)" : "") + `</td></tr>` : "") +
+        `<tr><td class="muted" colspan="2">клітинка ${cm} см</td></tr>`);
+    }
+    $("tofinfo").tBodies[0].innerHTML = ti.join("");
+    $("cfginfo").textContent =
+      (S.frame_bearing !== null && S.frame_bearing !== undefined
+        ? `Вісь X (B1→B2) за компасом: ${S.frame_bearing}°. ` : "") +
+      (S.ble_status ? S.ble_status + ". " : "") +
+      (S.rate ? `Позиція ${S.rate.pos_hz.toFixed(1)} раз/с, ${S.rate.turn_ms} мс на маяк` +
+        (S.rate.procedures ? `, перервано ${Math.round(100 * S.rate.aborted / S.rate.procedures)}% вимірів` : "") +
+        (S.rate.turns ? `, без відповіді ${Math.round(100 * S.rate.timeouts / S.rate.turns)}%` : "") + "." : "");
 
     const p = S.pos;
     if (p && p.status === 0) {
@@ -270,8 +337,20 @@
   let view = null; // {cx, cy, scale} world mm -> px
   function fitView(w, h) {
     const pts = Object.values(S.beacons).map(b => [b.x, b.y]);
-    S.trail.forEach(p => pts.push(p));
-    if (S.pos && S.pos.status === 0) pts.push([S.pos.x, S.pos.y]);
+    for (const v of shown()) {
+      const veh = S.vehicles[v];
+      if (veh) {
+        veh.trail.forEach(p => pts.push(p));
+        if (veh.pos && veh.pos.status === 0) pts.push([veh.pos.x, veh.pos.y]);
+      }
+      const g = S.grids[v];
+      if (g && g.cells.length) {
+        let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+        for (const q of g.cells) { a = Math.min(a, q[0]); b = Math.max(b, q[0]); c = Math.min(c, q[1]); d = Math.max(d, q[1]); }
+        const k = g.cell_m * 1000;
+        pts.push([a * k, c * k], [(b + 1) * k, (d + 1) * k]);
+      }
+    }
     if (!pts.length) pts.push([0, 0], [3000, 2000]);
     let minX = Math.min(...pts.map(p => p[0])), maxX = Math.max(...pts.map(p => p[0]));
     let minY = Math.min(...pts.map(p => p[1])), maxY = Math.max(...pts.map(p => p[1]));
@@ -325,10 +404,64 @@
     }
 
     // trail
-    if ($("showTrail").checked && S.trail.length > 1) {
-      ctx.strokeStyle = css("--trail"); ctx.lineWidth = 2; ctx.beginPath();
-      S.trail.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
-      ctx.stroke();
+    if ($("showTrail").checked) {
+      for (const v of shown()) {
+        const tr = S.vehicles[v] ? S.vehicles[v].trail : [];
+        if (tr.length < 2) continue;
+        ctx.strokeStyle = v === "drone" ? css("--drone") : css("--trail");
+        ctx.globalAlpha = v === "drone" ? .45 : 1;
+        ctx.lineWidth = 2; ctx.beginPath();
+        tr.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+        ctx.stroke(); ctx.globalAlpha = 1;
+      }
+    }
+
+    // obstacle grid from the forward ToF: static / new / moving cells
+    if ($("showGrid").checked) {
+      const col = { 1: css("--tentative"), 2: css("--static"), 3: css("--moving") };
+      for (const v of shown()) {
+        const g = S.grids[v];
+        if (!g) continue;
+        const k = g.cell_m * 1000, px = Math.max(1, k * view.scale);
+        for (const c of g.cells) {
+          ctx.fillStyle = col[c[2]];
+          ctx.fillRect(X(c[0] * k), Y((c[1] + 1) * k), px + .5, px + .5);
+        }
+        // moving objects: a ring and their direction
+        ctx.strokeStyle = css("--moving"); ctx.lineWidth = 2;
+        for (const m of g.moving) {
+          const mx = X(m.x * 1000), my = Y(m.y * 1000);
+          ctx.beginPath(); ctx.arc(mx, my, 12, 0, 2 * Math.PI); ctx.stroke();
+          const sp = Math.hypot(m.vx, m.vy);
+          if (sp > 0.1) {
+            const l = Math.min(60, 40 * sp);
+            ctx.beginPath(); ctx.moveTo(mx, my);
+            ctx.lineTo(mx + l * m.vx / sp, my - l * m.vy / sp); ctx.stroke();
+          }
+        }
+      }
+    }
+
+    // what the sensor sees right now: 8 sectors from the vehicle
+    if ($("showFan").checked) {
+      for (const v of shown()) {
+        const g = S.grids[v];
+        const sc = g && g.last_scan;
+        if (!sc || Date.now() / 1000 - sc.t > 3) continue;
+        const ox = X(sc.x * 1000), oy = Y(sc.y * 1000);
+        sc.sectors.forEach((sv, k) => {
+          const c = sc.heading + (30 - 7.5 * (k + .5)) * Math.PI / 180, half = 3.75 * Math.PI / 180;
+          const r = Math.max(sv[0], sv[1]) * 1000 * view.scale;
+          if (r <= 0) return;
+          ctx.fillStyle = css("--fan-free");
+          ctx.beginPath(); ctx.moveTo(ox, oy);
+          ctx.arc(ox, oy, r, -(c + half), -(c - half)); ctx.closePath(); ctx.fill();
+          if (sv[0] > 0) {
+            ctx.strokeStyle = css("--moving"); ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.arc(ox, oy, sv[0] * 1000 * view.scale, -(c + half), -(c - half)); ctx.stroke();
+          }
+        });
+      }
     }
 
     // obstacles found by the laser (drone): squares with their height
@@ -336,6 +469,7 @@
       ctx.font = "11px system-ui, sans-serif";
       const labelled = [];
       for (const o of S.obstacles) {
+        if (!shown().includes(o.v || "drone")) continue;
         const px = X(o.x), py = Y(o.y);
         ctx.fillStyle = css("--obstacle"); ctx.globalAlpha = .55;
         ctx.fillRect(px - 5, py - 5, 10, 10);
@@ -362,31 +496,55 @@
       ctx.globalAlpha = 1;
     }
 
-    // current position
-    const p = S.pos;
-    let last = null;
-    if (p && p.status === 0) last = [p.x, p.y];
-    else if (S.trail.length) last = S.trail[S.trail.length - 1];
-    if (last) {
+    // vehicles: position, heading arrow
+    for (const v of shown()) {
+      const veh = S.vehicles[v];
+      if (!veh) continue;
+      const p = veh.pos;
+      let last = null;
+      if (p && p.status === 0) last = [p.x, p.y];
+      else if (veh.trail.length) last = veh.trail[veh.trail.length - 1];
+      if (!last) continue;
       const fresh = p && p.status === 0 && p.rxLocal && Date.now() - p.rxLocal < 12000;
-      const c = fresh ? css("--pos") : css("--pos-old");
+      const c = !fresh ? css("--pos-old") : v === "drone" ? css("--drone") : css("--pos");
       const px = X(last[0]), py = Y(last[1]);
       ctx.fillStyle = c; ctx.globalAlpha = .2;
       ctx.beginPath(); ctx.arc(px, py, 18, 0, 2 * Math.PI); ctx.fill();
       ctx.globalAlpha = 1;
       ctx.beginPath(); ctx.arc(px, py, 8, 0, 2 * Math.PI); ctx.fill();
       ctx.strokeStyle = css("--panel"); ctx.lineWidth = 2; ctx.stroke();
+      if (veh.heading !== null && veh.heading !== undefined) {
+        ctx.strokeStyle = c; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(px, py);
+        ctx.lineTo(px + 26 * Math.cos(veh.heading), py - 26 * Math.sin(veh.heading)); ctx.stroke();
+      }
+      if (shown().length > 1) {
+        ctx.fillStyle = css("--text"); ctx.font = "600 12px system-ui, sans-serif";
+        ctx.fillText(VNAME[v], px + 12, py - 12);
+      }
     }
   }
 
   $("showRanges").onchange = () => { prefsSave(); draw(); };
   $("showTrail").onchange = () => { prefsSave(); draw(); };
-  $("clearTrail").onclick = () => { S.trail = []; draw(); };
+  $("clearTrail").onclick = () => {
+    S.trail = []; for (const v of shown()) if (S.vehicles[v]) S.vehicles[v].trail = []; draw();
+  };
   $("showObstacles").onchange = () => { prefsSave(); draw(); };
+  $("showGrid").onchange = () => { prefsSave(); draw(); };
+  $("showFan").onchange = () => { prefsSave(); draw(); };
+  $("showBoth").onchange = () => { prefsSave(); renderPanel(); draw(); };
   $("clearObstacles").onclick = async () => {
-    if (!confirm("Видалити всі знайдені перешкоди з карти?")) return;
-    try { await fetch("obstacles/clear", { method: "POST" }); } catch (e) { /* offline */ }
-    S.obstacles = []; renderPanel(); draw();
+    const vs = shown();
+    const who = vs.length > 1 ? "обох апаратів" : (vs[0] === "drone" ? "дрона" : "машинки");
+    if (!confirm(`Видалити збережену карту перешкод ${who}?`)) return;
+    for (const v of vs) {
+      try {
+        await fetch("obstacles/clear", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ vehicle: v }) });
+      } catch (e) { /* offline */ }
+    }
+    renderPanel(); draw();
   };
   for (const btn of $("modeSeg").querySelectorAll("button")) {
     btn.onclick = () => { if (btn.dataset.mode !== curMode() || S.pendingMode) setMode(btn.dataset.mode); };

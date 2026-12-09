@@ -172,6 +172,141 @@ config IL_LASER_FROM_FC
 	  controller on the MAVLink UART RX (pin D7). In ArduPilot: SERIALx_PROTOCOL = 2,
 	  stream rates SRx_EXTRA1 (ATTITUDE) and SRx_EXTRA3 (DISTANCE_SENSOR) at 10 Hz.
 
+config IL_FRAME_X_BEARING_DEG
+	int "Compass bearing of the beacon x axis (IL_B1 -> IL_B2), degrees clockwise from north"
+	default 0
+	range 0 359
+	help
+	  Measure it with a phone compass (magnetic north) standing at IL_B1 and looking at
+	  IL_B2. The position goes to the flight controller as North / East / Down turned by this
+	  angle: ArduPilot's EKF with the compass as yaw source needs north-aligned positions.
+	  In ArduPilot set COMPASS_DEC = 0 and COMPASS_AUTODEC = 0 (no GPS indoors), so both
+	  use magnetic north. The map server also uses it to turn the drone's ToF scan.
+
+config IL_ORIGIN_LAT_E7
+	int "EKF origin sent to the flight controller: latitude * 1e7"
+	default 504501000
+	help
+	  ArduPilot needs an EKF origin to navigate without GPS. The node sends
+	  SET_GPS_GLOBAL_ORIGIN with this point when the flight controller appears (default:
+	  Kyiv; any fixed point works, the position itself comes from the beacons).
+
+config IL_ORIGIN_LON_E7
+	int "EKF origin: longitude * 1e7"
+	default 305234000
+
+config IL_ORIGIN_ALT_MM
+	int "EKF origin: altitude, mm above sea level"
+	default 179000
+
+config IL_TOF
+	bool "Forward VL53L7CX ToF sensor on D4 (SDA) / D5 (SCL): obstacle scan ($TOF)"
+	default y if IL_BEACON_ID = 0
+	select I2C
+	help
+	  Pololu VL53L7CX carrier, VIN = 3V3 (the I2C level follows VIN), GND, SDA = D4,
+	  SCL = D5. Without a sensor the node only logs a warning every minute.
+	  See il_tof.h and ../../tof/tof_scan.hpp.
+
+if IL_TOF
+
+config IL_TOF_HZ
+	int "VL53L7CX ranging frequency (8x8: up to 15 Hz)"
+	default 10
+	range 1 15
+
+config IL_TOF_OUTPUT_HZ
+	int "$TOF lines per second"
+	default 5
+	range 1 15
+
+config IL_TOF_MOUNT_PITCH_DEG
+	int "Sensor tilted up on the frame, degrees (negative = down)"
+	default 0
+	range -45 45
+	help
+	  Car: 0..5 (a low sensor tilted down sees the floor early). Drone: 5..10 up, because the
+	  drone pitches forward when it flies forward.
+
+config IL_TOF_DZ_MM
+	int "Sensor height minus the antenna height of the node, mm (negative = below)"
+	default 0
+	range -1000 1000
+
+config IL_TOF_MIN_HEIGHT_MM
+	int "Returns lower than this above the floor are the floor, mm"
+	default 120
+
+config IL_TOF_MAX_HEIGHT_MM
+	int "Returns higher than this above the floor are the ceiling, mm"
+	default 2200
+
+config IL_TOF_FLIP_H
+	bool "Zone columns mirrored (an obstacle on the left shows on the right)"
+	default n
+	help
+	  Check once after mounting: hold a hand in front of the left half of the sensor and
+	  look at the map / the $TOF line (left sectors are o0..o3). If it shows on the right,
+	  set this.
+
+config IL_TOF_FLIP_V
+	bool "Zone rows mirrored (the floor shows at the top)"
+	default n
+	help
+	  Check once: with the car on the floor and nothing ahead, $TOF must not show obstacles.
+	  If the lower rows are reported as obstacles, the rows are upside down: set this.
+
+endif # IL_TOF
+
+config IL_BLE_TELEMETRY
+	bool "Broadcast position / obstacles / ToF scan in BLE advertisements (drone -> Pi)"
+	default n
+	select BT_BROADCASTER
+	help
+	  For the drone: no USB cable to the Raspberry Pi, so the Pi receives the data with its
+	  own Bluetooth (tools/map/ble_receiver.py). Frame format in src/il_telem.h. Costs a little
+	  radio time (an advertisement every 50-60 ms). Enabled by drone.conf.
+
+menu "Ranging speed (fast.conf)"
+
+config IL_ACL_INTERVAL
+	int "Connection interval to beacon 1, in 1.25 ms units (32 = 40 ms)"
+	default 32
+	range 6 80
+	help
+	  Shorter = CS procedures more often and the ranging data comes faster, but the four
+	  links leave less room between each other (more aborted CS subevents). fast.conf: 24
+	  (30 ms) with CONFIG_BT_CTLR_SDC_CENTRAL_ACL_EVENT_SPACING_DEFAULT=7000 (4 x 7 ms slots,
+	  each with room for a 6 ms CS subevent). Beacon n gets IL_ACL_INTERVAL + (n-1) * IL_ACL_INTERVAL_STEP, so the links
+	  drift against each other instead of colliding every time.
+
+config IL_ACL_INTERVAL_STEP
+	int "Connection interval increase per beacon, 1.25 ms units"
+	default 4
+	range 1 16
+
+config IL_CS_PROCEDURE_INTERVAL
+	int "A CS procedure every N connection events (0 = 5 real-time / 10 on-demand)"
+	default 0
+	range 0 20
+	help
+	  fast.conf: 3 (minimum 2 with real-time ranging data, 4 with on-demand).
+
+config IL_CS_CHANNEL_STEP
+	int "Use every N-th CS channel (1 = all 72, 2 = 36, 3 = 24)"
+	default 1
+	range 1 4
+	help
+	  A procedure gets N times shorter with the same bandwidth (so the same resolution).
+	  Slightly more noise per measurement; check the accuracy with the calibration
+	  setup after changing it (the IFFT offset / slope may need a new fit).
+
+config IL_FAST_RECONNECT_SPARSE
+	bool "With >= 3 beacons connected, look for a missing one only every 5th round"
+	default n
+
+endmenu
+
 config IL_SAMPLES_PER_TURN
 	int "CS distance estimates to collect from a beacon before switching to the next one"
 	default 3

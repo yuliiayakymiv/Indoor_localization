@@ -152,8 +152,11 @@ Mobile node:
 
     west build -b xiao_nrf54l15/nrf54l15/cpuapp --pristine
 
-Mobile node on the drone battery (no USB): the output goes to the pins instead of the USB port,
-D6 = TX, D7 = RX, 115200 baud, 3.3 V logic (see `uart_pins.overlay`):
+Mobile node on a battery WITHOUT a flight controller (no USB): the text output goes to the
+pins instead of the USB port, D6 = TX, D7 = RX, 115200 baud, 3.3 V logic (see
+`uart_pins.overlay`). **Not for the drone with a flight controller:** there D6/D7 carry
+MAVLink, so use `drone.conf` (below), which keeps the text on USB and sends the data to the
+Raspberry Pi over BLE.
 
     west build -b xiao_nrf54l15/nrf54l15/cpuapp --pristine -- -DEXTRA_DTC_OVERLAY_FILE=uart_pins.overlay
 
@@ -171,6 +174,97 @@ Output: `build\cs_multi_initiator\zephyr\zephyr.hex`
 
 Distance estimation uses a 2048-point FFT (`CONFIG_BT_CS_DE_2048_NFFT`): with 512 points the
 distance came in steps of about 22.5 cm.
+
+## Car and drone builds
+
+    # car: text over USB to the Raspberry Pi on the car; car.conf has the antenna / ToF heights
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_car --pristine -- -DEXTRA_CONF_FILE=car.conf
+
+    # drone: DRONE mode at start, BLE telemetry, ToF tilted up 8 deg; MAVLink on D6/D7
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE=drone.conf -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
+
+Both were built with NCS 3.4.2 / Zephyr SDK 1.0.1 (mobile ~440-460 KB flash, ~123 KB RAM).
+
+## Fast ranging profile (fast.conf)
+
+The beacons are ranged one after another (Channel Sounding always measures one pair), so the
+position rate is set by the time per beacon. Default: 3 estimates per beacon, a CS procedure
+every 5 events of a 40-55 ms connection, all 72 channels: ~1-1.5 s per beacon, a position
+every ~1.5 s, 1-2 s late. `fast.conf` (add it to car.conf / drone.conf):
+
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE="drone.conf;fast.conf" -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
+
+| Setting | Default | fast.conf | Why |
+|---|---|---|---|
+| `IL_SAMPLES_PER_TURN` | 3 | 1 | the tracker smooths anyway |
+| `IL_TURN_TIMEOUT_MS` | 1500 | 500 | a beacon that does not answer costs less |
+| `IL_ACL_INTERVAL` / `_STEP` | 40 ms / +5 ms | 30 ms / +2.5 ms | procedures and ranging data come faster |
+| `BT_CTLR_SDC_CENTRAL_ACL_EVENT_SPACING_DEFAULT` | 13 ms | 7 ms | 4 links x 7 ms fit into 30 ms; each link's 6 ms CS subevent fits into its own slot |
+| `IL_CS_PROCEDURE_INTERVAL` | 5 events | 3 events | |
+| `IL_CS_CHANNEL_STEP` | all 72 | every 2nd (36) | half the steps and data, same bandwidth = same resolution |
+| `IL_FAST_RECONNECT_SPARSE` | n | y | a missing beacon is searched every 5th round, not every round |
+
+Aim: ~0.25-0.3 s per beacon, 3-4 positions per second, ~0.3-0.5 s latency. **Not measured on
+the hardware yet.** The node prints every 5 s
+
+    $RAT,<positions/s x10>,<turns>,<ok>,<timeouts>,<CS procedures>,<aborted>,<ms per turn>*<XX>
+
+(the map shows it under the layout). If `aborted` or `timeouts` grow a lot: first
+`-DCONFIG_IL_CS_PROCEDURE_INTERVAL=4`, then `-DCONFIG_IL_CS_CHANNEL_STEP=1`.
+With every 2nd channel the IFFT has a copy of the peak 75 m further; `cs_de` takes the
+shortest strong path, so indoors it is never chosen. Check the calibration (IFFT offset /
+slope) once with the fast profile against tape measurements. The beacons need no new firmware.
+
+## Forward ToF sensor (CONFIG_IL_TOF, on by default for the mobile node)
+
+Pololu VL53L7CX carrier: VIN = **3V3**, GND, SDA = D4, SCL = D5 (docs/hardware.md). A thread
+(`src/il_tof.cpp`) loads the sensor's firmware (a few seconds), ranges 8x8 at
+`CONFIG_IL_TOF_HZ` and turns every frame into a level 8-sector scan (`../../tof/tof_scan.cpp`:
+the mounting tilt, the drone's roll / pitch from ATTITUDE, floor and ceiling returns are not
+obstacles). Output, `CONFIG_IL_TOF_OUTPUT_HZ` times a second:
+
+    $TOF,<seq>,<t_ms>,<x_mm>,<y_mm>,<z_mm>,<yaw_cdeg|->,<pos_ok>,<o0>,<f0>,...,<o7>,<f7>*<XX>
+
+`o<k>` / `f<k>`: sector k (0 = leftmost, +26.25 deg ... 7 = rightmost, -26.25 deg, 7.5 deg
+each): horizontal distance to the nearest obstacle / free up to, mm, 0 = none / unknown.
+`yaw_cdeg`: compass yaw of the flight controller, `-` without one (car). In DRONE mode frames
+are skipped while there is no ATTITUDE (without the tilt the floor would look like a wall).
+Without a sensor the node logs a warning every minute and works as before.
+
+Options: `CONFIG_IL_TOF_MOUNT_PITCH_DEG`, `CONFIG_IL_TOF_DZ_MM` (sensor height minus antenna
+height), `CONFIG_IL_TOF_MIN_HEIGHT_MM` / `MAX_HEIGHT_MM` (floor / ceiling), `CONFIG_IL_TOF_FLIP_H`
+/ `FLIP_V` (zone orientation, check once after mounting, docs/hardware.md).
+
+## Configuration line
+
+With the mode (`$MOD`) the node prints
+
+    $CFG,<x_bearing_deg>,<tof 0/1>,<ble 0/1>*<XX>
+
+`x_bearing_deg` = `CONFIG_IL_FRAME_X_BEARING_DEG`, the compass bearing of the x axis
+(IL_B1 → IL_B2). The MAVLink position is turned to North/East/Down with it, and the map server
+uses it to turn the drone's ToF scans.
+
+## BLE telemetry (CONFIG_IL_BLE_TELEMETRY, drone.conf)
+
+Non-connectable advertisements every 50-60 ms, one frame each (manufacturer data, company id
+0xFFFF, `'I' 'L' <type> <seq>`): POS (with mode, laser height, surface), OBS, TOF. Format in
+`src/il_telem.h`; the Raspberry Pi decodes them in `../../tools/map/ble_receiver.py` into the
+same text lines.
+
+## MAVLink with the flight controller
+
+Besides `HEARTBEAT` and `VISION_POSITION_ESTIMATE` (turned to North/East/Down with
+`CONFIG_IL_FRAME_X_BEARING_DEG`) the node:
+
+- sends `SET_GPS_GLOBAL_ORIGIN` (`CONFIG_IL_ORIGIN_LAT_E7` / `LON_E7` / `ALT_MM`) every 10 s
+  for 2 minutes after the flight controller appears (ArduPilot needs an EKF origin without GPS);
+- asks for `ATTITUDE` and `DISTANCE_SENSOR` at 20 Hz (`MAV_CMD_SET_MESSAGE_INTERVAL`) while
+  they do not come;
+- takes these messages only from the autopilot (component 1), not from other MAVLink devices
+  the flight controller forwards (the MTF-02 flow sensor has its own lidar).
+
+ArduPilot parameters: `../../ardupilot/drone_stellarh7v2.param`.
 
 ## Flash
 Same as `../cs_initiator`: use pyOCD (`.\flash.ps1 -List`, then `.\flash.ps1 -Probe <ID>`),

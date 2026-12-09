@@ -21,6 +21,18 @@ target_sources(app PRIVATE
 )
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../trilateration)
 
+if(CONFIG_IL_TOF)
+  # Forward obstacle scan (portable C++, tested on a PC: ../../tof/test_tof_scan.cpp) and
+  # ST's VL53L7CX ULD driver with our Zephyr platform layer
+  set(ULD ${CMAKE_CURRENT_LIST_DIR}/../../lib/vl53l7cx_uld)
+  target_sources(app PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/../../tof/tof_scan.cpp
+    ${ULD}/vl53l7cx_api.c
+    ${ULD}/platform.c
+  )
+  target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tof ${ULD})
+endif()
+
 if(CONFIG_IL_MAVLINK)
   set(MAVLINK_LIB ${CMAKE_CURRENT_LIST_DIR}/../../lib/mavlink)
   if(NOT EXISTS ${MAVLINK_LIB}/common/mavlink.h)

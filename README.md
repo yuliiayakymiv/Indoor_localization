@@ -3,24 +3,39 @@
 Indoor positioning of a small drone / toy car with **Bluetooth Channel Sounding** (CS) on
 Seeed Studio **XIAO nRF54L15** boards (nRF Connect SDK v3.4.2, Zephyr).
 
-Three fixed beacons and one mobile board. The beacons measure the distances between each
-other at boot, so the coordinate plane builds itself (no beacon coordinates are entered by
-hand). The mobile board measures its distance to every beacon, filters the distances,
-computes its 2D position by trilateration and sends it out:
+Fixed beacons (3, or 4 for 3D) and one mobile board, the "sensor head", that is moved between
+a toy car and a drone. The beacons measure the distances between each other at boot, so the
+coordinate plane builds itself (no beacon coordinates are entered by hand). The mobile board
+measures its distance to every beacon, filters the distances, computes its position
+(2D on the car, 3D with a laser height on the drone) and sends it out:
 
-- as text (`$RNG`, `$POS`, `$BCN`) on USB, read by a Raspberry Pi that shows a live map on a
-  tablet over Wi-Fi;
-- as MAVLink (`HEARTBEAT`, `VISION_POSITION_ESTIMATE`) on UART pin D6, for the flight
-  controller.
+- as text (`$RNG`, `$POS`, `$BCN`, ...) on USB, read by a Raspberry Pi that shows a live map on a
+  tablet over Wi-Fi (car);
+- in BLE advertisements, received by the Raspberry Pi's own Bluetooth (drone: no cable);
+- as MAVLink (`HEARTBEAT`, `VISION_POSITION_ESTIMATE`, the EKF origin) on UART pins D6/D7 to an
+  ArduPilot flight controller, which sends back its attitude and the downward laser.
+
+The sensor head also carries a forward **VL53L7CX** 8x8 ToF sensor. Its frames become a level
+8-sector scan, and the map server builds an **obstacle map per vehicle**, with every obstacle
+marked **static** or **moving**, saved across restarts. Under the drone a **SEN0648 laser**
+finds the obstacles it flies over (and their height).
 
 ```
-  beacons (power banks)          on the car / drone                     in your hand
- ┌───────────────────┐        ┌──────────────────────────────────┐
- │ IL_B1 IL_B2 IL_B3 │ ◄─CS─► │ mobile XIAO ──USB──► Raspberry Pi │ ──Wi-Fi──► tablet:
- └───────────────────┘        │      │ D6 (UART, MAVLink)         │            http://<Pi>:8000
-                              │      └──► flight controller / Pi  │
-                              └──────────────────────────────────┘
+ Beacons IL_B1 IL_B2 IL_B3 (+ IL_B4 higher)
+            ▲  Channel Sounding
+            ▼
+ Sensor head: XIAO nRF54L15 + VL53L7CX (forward)
+     │                                   │
+  [CAR]                               [DRONE]
+  USB → Raspberry Pi 5                D6/D7 ↔ StellarH7V2 (ArduPilot)
+                                        ├─ SEN0648 laser down, MTF-02 optical flow
+                                        └─ compass, RC receiver
+                                      BLE → Raspberry Pi 5 (on the ground)
+            Raspberry Pi 5 ──Wi-Fi──► tablet: http://<Pi>:8000  (car / drone / both)
 ```
+
+Wiring and parts: [`docs/hardware.md`](docs/hardware.md). Drone bring-up:
+[`docs/drone_setup.md`](docs/drone_setup.md).
 
 ## Repository layout
 
@@ -29,13 +44,17 @@ computes its 2D position by trilateration and sends it out:
 | [`cs/cs_multi_initiator`](cs/cs_multi_initiator/README.md) | **Main firmware.** Mobile node and, with `beacon.conf`, the beacons. Message formats, the coordinate plane, filtering, MAVLink, all options. |
 | [`cs/cs_initiator`](cs/cs_initiator/README.md) | Single-beacon CS initiator (Nordic `ras_initiator` + our calibration). Where the calibration constants come from. |
 | [`cs/cs_reflector`](cs/cs_reflector/README.md) | Older beacon firmware (does not measure the other beacons). |
-| `trilateration/` | Position math: 2D (used) / 3D trilateration, Kalman filter (`kalman.hpp`, not wired in yet). |
+| `trilateration/` | Position math: 2D / 3D trilateration, the position tracker, the laser height logic (`height_fusion.cpp`); `test_tracker.cpp` runs on a PC. |
+| `tof/` | Forward ToF scan: 8x8 VL53L7CX frame → level 8-sector scan (attitude, floor / ceiling rejection); `test_tof_scan.cpp` runs on a PC. |
+| `lib/vl53l7cx_uld` | ST's VL53L7CX ULD driver 2.0.0 (BSD-3) with our Zephyr platform layer. |
+| [`docs/`](docs/hardware.md) | Hardware, wiring, mounting, on-site measurements; drone bring-up. |
+| `ardupilot/` | ArduCopter parameter file for the drone (StellarH7V2). |
 | `mavlink/` | Packs the position into MAVLink (`VISION_POSITION_ESTIMATE`, heartbeat); `test_mavlink_packer.cpp` runs on a PC. |
 | `lib/mavlink` | MAVLink C library (git submodule, header-only). |
 | `uart/`, `uart_test/` | UART sender and its hardware test app. |
 | `CMakeLists.txt` (root) | Zephyr app that builds trilateration + MAVLink + UART together. |
 | `nRF54L15_files/` | Early test app (trilateration on the board). |
-| [`tools/map/`](tools/map/README.md) | **Live map** server (laptop or Raspberry Pi, opens on a tablet), systemd unit for the Pi, Pi setup. |
+| [`tools/map/`](tools/map/README.md) | **Live map** server (laptop or Raspberry Pi, opens on a tablet): car on USB, drone over BLE, obstacle map (static / moving), systemd unit for the Pi, Pi setup; `test_obstacle_map.py` runs on a PC. |
 | `tools/mavlink_check.py` | Checks the MAVLink output of pin D6 (on the Pi's UART or a USB-UART adapter): finds the frames, verifies checksums, decodes them. |
 | `tools/laptop_receiver.py` | Old serial reader from the RSSI stage. |
 
@@ -55,8 +74,17 @@ From an "nRF Connect SDK v3.4.2" terminal in `cs/cs_multi_initiator`:
     # beacons, one per board (id 1, 2, 3)
     west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_b1 --pristine -- "-DEXTRA_CONF_FILE=beacon.conf" -DCONFIG_IL_BEACON_ID=1
 
-    # mobile node
-    west build -b xiao_nrf54l15/nrf54l15/cpuapp --pristine
+    # mobile node on the car (text over USB to the Pi, forward ToF)
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_car --pristine -- -DEXTRA_CONF_FILE=car.conf
+
+    # mobile node on the drone (DRONE mode, BLE telemetry, MAVLink to the flight controller);
+    # the bearing of the x axis is measured on site (docs/hardware.md)
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE=drone.conf -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
+
+    # faster position (3-4 per second instead of ~0.7): add fast.conf, e.g.
+    #   -DEXTRA_CONF_FILE="drone.conf;fast.conf"   (cs_multi_initiator/README.md, "Fast ranging profile")
+
+    # (with 4 beacons add -DCONFIG_IL_NUM_BEACONS=4 to every build, beacons included)
 
     # flash
     .\flash.ps1 -List
@@ -82,6 +110,38 @@ If pyOCD says "Target not detected", retry with `-f 1000000`; a beacon that only
 5. On the car / drone: the mobile node's antenna **vertical and above** the Pi, the power
    bank and the frame. A shielded antenna shows as RSSI around -95 in the log and many
    timeouts.
+
+## Tests on a PC (no hardware)
+
+    cd trilateration && g++ -std=c++17 -O2 -I. test_tracker.cpp tracker.cpp trilateration.cpp height_fusion.cpp -o test_tracker && ./test_tracker
+    cd tof && g++ -std=c++17 -O2 -I. test_tof_scan.cpp tof_scan.cpp -o test_tof_scan && ./test_tof_scan
+    g++ -std=c++17 -Itrilateration -Imavlink -Ilib/mavlink -Wno-address-of-packed-member mavlink/test_mavlink_packer.cpp mavlink/mavlink_packer.cpp -o test_mavlink && ./test_mavlink
+    cd tools/map && python3 test_obstacle_map.py
+    cd tools/map && python3 map_server.py --demo     # the whole map with simulated car + drone
+
+## Added 7 December 2026 (built and tested on a PC, not yet on the hardware)
+
+- **Forward obstacles:** VL53L7CX driver (ST ULD on Zephyr), level 8-sector scan with the
+  drone's roll / pitch, `$TOF` line; per-vehicle obstacle grid on the Pi with static / new /
+  moving cells, the sensor's live view, saved to `~/.il_map/obstacles.json`.
+- **Drone without a cable:** BLE telemetry (`CONFIG_IL_BLE_TELEMETRY`, `drone.conf`), received
+  by the Pi's Bluetooth (`map_server.py --ble`); car (USB) and drone (BLE) at the same time.
+- **Map:** car / drone / both, separate trails and obstacles, heading arrows.
+- **MAVLink:** the position is turned to North/East/Down with the compass bearing of the beacon
+  x axis (`CONFIG_IL_FRAME_X_BEARING_DEG`), which ArduPilot's EKF needs with a compass;
+  the EKF origin is sent (`SET_GPS_GLOBAL_ORIGIN`); ATTITUDE (with yaw) and DISTANCE_SENSOR
+  are requested if their streams are not set and taken only from the autopilot (not from
+  the MTF-02 forwarded by it).
+- **Drone setup:** wiring, ArduPilot parameter file, bring-up steps (optical flow for holding
+  position, beacons against drift).
+
+- **Fast ranging profile** (`fast.conf`, 9 December): 1 estimate per beacon, 30 ms links in
+  7 ms slots, a procedure every 3 events, every 2nd CS channel; aim 3-4 positions per second.
+  `$RAT` line and the map show the real rate and the share of aborted measurements.
+
+To check on the hardware first: the ToF zone orientation (`CONFIG_IL_TOF_FLIP_H/V`, see
+docs/hardware.md), BLE telemetry next to ranging (radio time), MAVLink with the flight
+controller in Mission Planner.
 
 ## Status (19 November 2026)
 

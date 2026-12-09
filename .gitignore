@@ -17,6 +17,11 @@ Thumbs.db
 
 # PC test binaries
 test_mavlink
+test_tof_scan
+test_tracker
 test_mavlink.exe
 *.o
 *.exe
+
+__pycache__/
+*.pyc
