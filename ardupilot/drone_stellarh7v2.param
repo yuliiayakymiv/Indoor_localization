@@ -5,13 +5,14 @@
 # full parameter list of YOUR firmware (a name that does not exist is skipped by Mission Planner).
 # Wiring and the reasons for every value: docs/drone_setup.md
 #
-# ---- XIAO nRF54L15 on UART1 (TX1/RX1): position in, attitude + laser out ----
+# ---- XIAO nRF54L15 on UART1 (TX1/RX1): position in, attitude + IMU + laser out ----
 SERIAL1_PROTOCOL,2
 SERIAL1_BAUD,115
-# ATTITUDE (EXTRA1) and DISTANCE_SENSOR (EXTRA3) to the XIAO at 10 Hz; the XIAO also asks for
-# them with MAV_CMD_SET_MESSAGE_INTERVAL if they do not come
-SR1_EXTRA1,10
+# ATTITUDE (EXTRA1, 20 Hz), SCALED_IMU (RAW_SENS, 20 Hz), DISTANCE_SENSOR (EXTRA3, 10 Hz);
+# the XIAO also asks for them with MAV_CMD_SET_MESSAGE_INTERVAL if they do not come
+SR1_EXTRA1,20
 SR1_EXTRA3,10
+SR1_RAW_SENS,20
 #
 # ---- MicoAir MTF-02 on UART2 (TX2/RX2), MAVLink mode, mav_id changed to 200 in MicoAssistant ----
 SERIAL2_PROTOCOL,2
@@ -50,8 +51,10 @@ EK3_SRC1_POSZ,1
 EK3_SRC1_VELZ,0
 EK3_SRC1_YAW,1
 #
-# ---- Compass indoors: magnetic north, as the bearing of the beacon x axis is measured
-#      (CONFIG_IL_FRAME_X_BEARING_DEG with a phone compass set to magnetic north) ----
+# ---- Compass indoors: Matek CAN-L4-3100 on DroneCAN + magnetic north ----
+# (CONFIG_IL_FRAME_X_BEARING_DEG measured with a phone compass set to magnetic north)
+CAN_P1_DRIVER,1
+CAN_D1_PROTOCOL,1
 COMPASS_ENABLE,1
 COMPASS_AUTODEC,0
 COMPASS_DEC,0

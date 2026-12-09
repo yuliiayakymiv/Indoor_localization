@@ -18,6 +18,7 @@ target_sources(app PRIVATE
   ${CMAKE_CURRENT_LIST_DIR}/../../trilateration/trilateration.cpp
   ${CMAKE_CURRENT_LIST_DIR}/../../trilateration/tracker.cpp
   ${CMAKE_CURRENT_LIST_DIR}/../../trilateration/height_fusion.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/../../trilateration/imu_nav.cpp
 )
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../trilateration)
 

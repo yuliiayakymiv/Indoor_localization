@@ -41,14 +41,24 @@ void send(const uint8_t *buf, uint16_t len)
 struct k_spinlock att_lock;
 float att_roll, att_pitch, att_yaw;
 int64_t att_time_ms = -100000;
+int64_t imu_time_ms = -100000;
 uint32_t laser_samples, laser_no_attitude;
 int64_t fc_seen_ms = -100000; /* last HEARTBEAT of the autopilot */
 
-#if defined(CONFIG_IL_LASER_FROM_FC)
+#if defined(CONFIG_IL_LASER_FROM_FC) || defined(CONFIG_IL_IMU_FROM_FC)
 int64_t attitude_age_ms(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&att_lock);
 	const int64_t age = k_uptime_get() - att_time_ms;
+
+	k_spin_unlock(&att_lock, key);
+	return age;
+}
+
+int64_t imu_age_ms(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&att_lock);
+	const int64_t age = k_uptime_get() - imu_time_ms;
 
 	k_spin_unlock(&att_lock, key);
 	return age;
@@ -96,11 +106,18 @@ void fc_housekeeping(uint8_t *buf, uint32_t n)
 	} else {
 		fc_first_ms = -1;
 	}
-	/* no ATTITUDE for 2 s: (re)request ATTITUDE and DISTANCE_SENSOR every 5 s */
+	/* no ATTITUDE for 2 s: (re)request ATTITUDE (and DISTANCE_SENSOR / SCALED_IMU) every 5 s */
 	if (attitude_age_ms() > 2000 && (n % 5) == 0) {
 		request_interval(buf, MAVLINK_MSG_ID_ATTITUDE, 20.0f);
+#if defined(CONFIG_IL_LASER_FROM_FC)
 		request_interval(buf, MAVLINK_MSG_ID_DISTANCE_SENSOR, 20.0f);
+#endif
 	}
+#if defined(CONFIG_IL_IMU_FROM_FC)
+	if (imu_age_ms() > 2000 && (n % 5) == 0) {
+		request_interval(buf, MAVLINK_MSG_ID_SCALED_IMU, 20.0f);
+	}
+#endif
 }
 #endif
 
@@ -114,7 +131,7 @@ void heartbeat_thread(void *, void *, void *)
 			continue;
 		}
 		send(buf, MavlinkPacker::pack_heartbeat(buf));
-#if defined(CONFIG_IL_LASER_FROM_FC)
+#if defined(CONFIG_IL_LASER_FROM_FC) || defined(CONFIG_IL_IMU_FROM_FC)
 		fc_housekeeping(buf, n);
 #endif
 	}
@@ -158,7 +175,7 @@ extern "C" void il_mavlink_send_position(float x_m, float y_m, float z_m, float 
 extern "C" bool il_mavlink_attitude(float *roll_rad, float *pitch_rad, float *yaw_rad,
 				    int64_t *age_ms)
 {
-#if defined(CONFIG_IL_LASER_FROM_FC)
+#if defined(CONFIG_IL_LASER_FROM_FC) || defined(CONFIG_IL_IMU_FROM_FC)
 	k_spinlock_key_t key = k_spin_lock(&att_lock);
 
 	*roll_rad = att_roll;
@@ -176,7 +193,7 @@ extern "C" bool il_mavlink_attitude(float *roll_rad, float *pitch_rad, float *ya
 
 extern "C" void il_mavlink_rx_byte(uint8_t c)
 {
-#if defined(CONFIG_IL_LASER_FROM_FC)
+#if defined(CONFIG_IL_LASER_FROM_FC) || defined(CONFIG_IL_IMU_FROM_FC)
 	static mavlink_message_t msg;
 	static mavlink_status_t status;
 
@@ -207,6 +224,7 @@ extern "C" void il_mavlink_rx_byte(uint8_t c)
 		k_spin_unlock(&att_lock, key);
 		break;
 	}
+#if defined(CONFIG_IL_LASER_FROM_FC)
 	case MAVLINK_MSG_ID_DISTANCE_SENSOR: {
 		mavlink_distance_sensor_t d;
 
@@ -217,7 +235,17 @@ extern "C" void il_mavlink_rx_byte(uint8_t c)
 		if (d.current_distance < d.min_distance || d.current_distance > d.max_distance) {
 			break; /* out of range: no surface seen */
 		}
-		if (k_uptime_get() - att_time_ms > 500) {
+		float roll, pitch;
+		int64_t age;
+		{
+			k_spinlock_key_t key = k_spin_lock(&att_lock);
+
+			roll = att_roll;
+			pitch = att_pitch;
+			age = k_uptime_get() - att_time_ms;
+			k_spin_unlock(&att_lock, key);
+		}
+		if (age > 500) {
 			/* no fresh attitude: the tilt is unknown, do not guess */
 			if ((laser_no_attitude++ % 100) == 0) {
 				LOG_WRN("Laser samples without ATTITUDE from the flight controller "
@@ -226,17 +254,37 @@ extern "C" void il_mavlink_rx_byte(uint8_t c)
 			break;
 		}
 		laser_samples++;
-		float roll, pitch;
-		{
-			k_spinlock_key_t key = k_spin_lock(&att_lock);
-
-			roll = att_roll;
-			pitch = att_pitch;
-			k_spin_unlock(&att_lock, key);
-		}
 		il_on_laser_sample(d.current_distance / 100.0f, roll, pitch);
 		break;
 	}
+#endif
+#if defined(CONFIG_IL_IMU_FROM_FC)
+	case MAVLINK_MSG_ID_SCALED_IMU: {
+		mavlink_scaled_imu_t imu;
+		constexpr float MG_TO_MS2 = 9.80665f / 1000.0f;
+
+		mavlink_msg_scaled_imu_decode(&msg, &imu);
+		const int64_t now = k_uptime_get();
+		float roll, pitch, yaw;
+		int64_t att_age;
+		{
+			k_spinlock_key_t key = k_spin_lock(&att_lock);
+
+			imu_time_ms = now;
+			roll = att_roll;
+			pitch = att_pitch;
+			yaw = att_yaw;
+			att_age = now - att_time_ms;
+			k_spin_unlock(&att_lock, key);
+		}
+		if (att_age > 500) {
+			break;
+		}
+		il_on_imu_sample(imu.xacc * MG_TO_MS2, imu.yacc * MG_TO_MS2, imu.zacc * MG_TO_MS2,
+				 roll, pitch, yaw);
+		break;
+	}
+#endif
 	default:
 		break;
 	}
