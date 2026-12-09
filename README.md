@@ -81,6 +81,9 @@ From an "nRF Connect SDK v3.4.2" terminal in `cs/cs_multi_initiator`:
     # the bearing of the x axis is measured on site (docs/hardware.md)
     west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE=drone.conf -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
 
+    # faster position (3-4 per second instead of ~0.7): add fast.conf, e.g.
+    #   -DEXTRA_CONF_FILE="drone.conf;fast.conf"   (cs_multi_initiator/README.md, "Fast ranging profile")
+
     # (with 4 beacons add -DCONFIG_IL_NUM_BEACONS=4 to every build, beacons included)
 
     # flash
@@ -131,6 +134,10 @@ If pyOCD says "Target not detected", retry with `-f 1000000`; a beacon that only
   the MTF-02 forwarded by it).
 - **Drone setup:** wiring, ArduPilot parameter file, bring-up steps (optical flow for holding
   position, beacons against drift).
+
+- **Fast ranging profile** (`fast.conf`, 9 December): 1 estimate per beacon, 30 ms links in
+  7 ms slots, a procedure every 3 events, every 2nd CS channel; aim 3-4 positions per second.
+  `$RAT` line and the map show the real rate and the share of aborted measurements.
 
 To check on the hardware first: the ToF zone orientation (`CONFIG_IL_TOF_FLIP_H/V`, see
 docs/hardware.md), BLE telemetry next to ranging (radio time), MAVLink with the flight

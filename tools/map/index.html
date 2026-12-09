@@ -156,7 +156,7 @@
           source: m.source || "", mode: m.mode, desired_mode: m.desired_mode,
           mode_beacons: m.mode_beacons, height: m.height, obstacles: m.obstacles || [],
           can_send: !!m.can_send, grids: m.grids || {}, frame_bearing: m.frame_bearing,
-          ble_status: m.ble_status });
+          ble_status: m.ble_status, rate: m.rate });
         if (m.vehicles) S.vehicles = m.vehicles;
         // age of the last position by the server's clock (tablet and laptop clocks differ)
         if (S.pos && m.server_time) S.pos.rxLocal = Date.now() - (m.server_time - S.pos.rx) * 1000;
@@ -186,6 +186,7 @@
         break;
       case "cfg": S.frame_bearing = m.frame_bearing; break;
       case "ble_status": S.ble_status = m.text; break;
+      case "rate": S.rate = m.rate; break;
       case "beacon": S.beacons[m.id] = m.beacon; S.layout_error = null; break;
       case "layout_error": S.layout_error = m.text; break;
       case "layout_info": S.layout_info = m.text; break;
@@ -293,7 +294,10 @@
     $("cfginfo").textContent =
       (S.frame_bearing !== null && S.frame_bearing !== undefined
         ? `Вісь X (B1→B2) за компасом: ${S.frame_bearing}°. ` : "") +
-      (S.ble_status ? S.ble_status : "");
+      (S.ble_status ? S.ble_status + ". " : "") +
+      (S.rate ? `Позиція ${S.rate.pos_hz.toFixed(1)} раз/с, ${S.rate.turn_ms} мс на маяк` +
+        (S.rate.procedures ? `, перервано ${Math.round(100 * S.rate.aborted / S.rate.procedures)}% вимірів` : "") +
+        (S.rate.turns ? `, без відповіді ${Math.round(100 * S.rate.timeouts / S.rate.turns)}%` : "") + "." : "");
 
     const p = S.pos;
     if (p && p.status === 0) {

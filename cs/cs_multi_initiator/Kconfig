@@ -267,6 +267,46 @@ config IL_BLE_TELEMETRY
 	  own Bluetooth (tools/map/ble_receiver.py). Frame format in src/il_telem.h. Costs a little
 	  radio time (an advertisement every 50-60 ms). Enabled by drone.conf.
 
+menu "Ranging speed (fast.conf)"
+
+config IL_ACL_INTERVAL
+	int "Connection interval to beacon 1, in 1.25 ms units (32 = 40 ms)"
+	default 32
+	range 6 80
+	help
+	  Shorter = CS procedures more often and the ranging data comes faster, but the four
+	  links leave less room between each other (more aborted CS subevents). fast.conf: 24
+	  (30 ms) with CONFIG_BT_CTLR_SDC_CENTRAL_ACL_EVENT_SPACING_DEFAULT=7000 (4 x 7 ms slots,
+	  each with room for a 6 ms CS subevent). Beacon n gets IL_ACL_INTERVAL + (n-1) * IL_ACL_INTERVAL_STEP, so the links
+	  drift against each other instead of colliding every time.
+
+config IL_ACL_INTERVAL_STEP
+	int "Connection interval increase per beacon, 1.25 ms units"
+	default 4
+	range 1 16
+
+config IL_CS_PROCEDURE_INTERVAL
+	int "A CS procedure every N connection events (0 = 5 real-time / 10 on-demand)"
+	default 0
+	range 0 20
+	help
+	  fast.conf: 3 (minimum 2 with real-time ranging data, 4 with on-demand).
+
+config IL_CS_CHANNEL_STEP
+	int "Use every N-th CS channel (1 = all 72, 2 = 36, 3 = 24)"
+	default 1
+	range 1 4
+	help
+	  A procedure gets N times shorter with the same bandwidth (so the same resolution).
+	  Slightly more noise per measurement; check the accuracy with the calibration
+	  setup after changing it (the IFFT offset / slope may need a new fit).
+
+config IL_FAST_RECONNECT_SPARSE
+	bool "With >= 3 beacons connected, look for a missing one only every 5th round"
+	default n
+
+endmenu
+
 config IL_SAMPLES_PER_TURN
 	int "CS distance estimates to collect from a beacon before switching to the next one"
 	default 3

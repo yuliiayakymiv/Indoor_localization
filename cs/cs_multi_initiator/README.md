@@ -185,6 +185,36 @@ distance came in steps of about 22.5 cm.
 
 Both were built with NCS 3.4.2 / Zephyr SDK 1.0.1 (mobile ~440-460 KB flash, ~123 KB RAM).
 
+## Fast ranging profile (fast.conf)
+
+The beacons are ranged one after another (Channel Sounding always measures one pair), so the
+position rate is set by the time per beacon. Default: 3 estimates per beacon, a CS procedure
+every 5 events of a 40-55 ms connection, all 72 channels: ~1-1.5 s per beacon, a position
+every ~1.5 s, 1-2 s late. `fast.conf` (add it to car.conf / drone.conf):
+
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE="drone.conf;fast.conf" -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
+
+| Setting | Default | fast.conf | Why |
+|---|---|---|---|
+| `IL_SAMPLES_PER_TURN` | 3 | 1 | the tracker smooths anyway |
+| `IL_TURN_TIMEOUT_MS` | 1500 | 500 | a beacon that does not answer costs less |
+| `IL_ACL_INTERVAL` / `_STEP` | 40 ms / +5 ms | 30 ms / +2.5 ms | procedures and ranging data come faster |
+| `BT_CTLR_SDC_CENTRAL_ACL_EVENT_SPACING_DEFAULT` | 13 ms | 7 ms | 4 links x 7 ms fit into 30 ms; each link's 6 ms CS subevent fits into its own slot |
+| `IL_CS_PROCEDURE_INTERVAL` | 5 events | 3 events | |
+| `IL_CS_CHANNEL_STEP` | all 72 | every 2nd (36) | half the steps and data, same bandwidth = same resolution |
+| `IL_FAST_RECONNECT_SPARSE` | n | y | a missing beacon is searched every 5th round, not every round |
+
+Aim: ~0.25-0.3 s per beacon, 3-4 positions per second, ~0.3-0.5 s latency. **Not measured on
+the hardware yet.** The node prints every 5 s
+
+    $RAT,<positions/s x10>,<turns>,<ok>,<timeouts>,<CS procedures>,<aborted>,<ms per turn>*<XX>
+
+(the map shows it under the layout). If `aborted` or `timeouts` grow a lot: first
+`-DCONFIG_IL_CS_PROCEDURE_INTERVAL=4`, then `-DCONFIG_IL_CS_CHANNEL_STEP=1`.
+With every 2nd channel the IFFT has a copy of the peak 75 m further; `cs_de` takes the
+shortest strong path, so indoors it is never chosen. Check the calibration (IFFT offset /
+slope) once with the fast profile against tape measurements. The beacons need no new firmware.
+
 ## Forward ToF sensor (CONFIG_IL_TOF, on by default for the mobile node)
 
 Pololu VL53L7CX carrier: VIN = **3V3**, GND, SDA = D4, SCL = D5 (docs/hardware.md). A thread

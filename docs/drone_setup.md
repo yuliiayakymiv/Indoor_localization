@@ -8,7 +8,7 @@ How the drone navigates:
 | What | Source | Rate | Role in the EKF |
 |---|---|---|---|
 | horizontal velocity | MTF-02 optical flow | 50 Hz | keeps the drone in place (`EK3_SRC1_VELXY=5`) |
-| horizontal position | beacons (BLE CS) → XIAO → `VISION_POSITION_ESTIMATE` | ~0.7 Hz, ~1–2 s late | removes the slow flow drift (`EK3_SRC1_POSXY=6`) |
+| horizontal position | beacons (BLE CS) → XIAO → `VISION_POSITION_ESTIMATE` | ~0.7 Hz and 1–2 s late; fast.conf aims at 3–4 Hz, ~0.3–0.5 s | removes the slow flow drift (`EK3_SRC1_POSXY=6`) |
 | height | barometer + SEN0648 surface tracking | 100 Hz | `EK3_SRC1_POSZ=1` |
 | yaw | external compass | | `EK3_SRC1_YAW=1` |
 
@@ -56,7 +56,10 @@ The floor must have texture (carpet, tape crosses on a plain floor) and light (>
 1. Measure the compass bearing of the beacon x axis (hardware.md, "On-site measurements").
 2. Build and flash the drone firmware:
 
-       west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE=drone.conf -DCONFIG_IL_FRAME_X_BEARING_DEG=<bearing> -DCONFIG_IL_NUM_BEACONS=4
+       west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE="drone.conf;fast.conf" -DCONFIG_IL_FRAME_X_BEARING_DEG=<bearing> -DCONFIG_IL_NUM_BEACONS=4
+
+   (`fast.conf`: the fast ranging profile. Check the `$RAT` numbers on the map: positions per
+   second and aborted measurements; see cs/cs_multi_initiator/README.md.)
 
 3. Mount it, wire D6/D7 to TX1/RX1, power from the BEC.
 

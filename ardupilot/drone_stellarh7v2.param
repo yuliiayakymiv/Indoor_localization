@@ -35,7 +35,8 @@ RNGFND2_TYPE,0
 #
 # ---- Position from the beacons: VISION_POSITION_ESTIMATE from the XIAO ----
 VISO_TYPE,1
-# the BLE position is late (distances are measured one beacon after another)
+# the BLE position is late (distances are measured one beacon after another); check the
+# allowed range in your version. With fast.conf it is ~0.3-0.5 s, without it 1-2 s.
 VISO_DELAY_MS,250
 VISO_POS_M_NSE,0.3
 #

@@ -18,6 +18,8 @@ What it reads from the serial output:
     $CFG,<x_bearing_deg>,<tof>,<ble>*<XX>                    compass bearing of the x axis
     $TOF,<seq>,<t>,<x>,<y>,<z>,<yaw_cdeg|->,<pos_ok>,<o0>,<f0>,...,<o7>,<f7>*<XX>
                                                              forward ToF scan (8 sectors)
+    $RAT,<pos/s x10>,<turns>,<ok>,<timeouts>,<procedures>,<aborted>,<ms/turn>*<XX>
+                                                             ranging speed, every 5 s
 Lines with a wrong checksum are ignored. A "*** Booting" line (board restart) clears the map
 (the obstacles are kept: they are a map of the room, not of one run).
 
@@ -97,6 +99,7 @@ class State:
         self.src_mode = {}               # "usb" / "ble" -> "car" / "drone"
         self.tof_skipped = {v: 0 for v in VEHICLES}
         self.ble_status = None
+        self.rate = None                 # last $RAT (ranging speed)
         self.reset()
 
     def reset(self):
@@ -131,6 +134,7 @@ class State:
             "grids": {v: g.export() for v, g in self.grids.items()},
             "frame_bearing": self.bearing(),
             "ble_status": self.ble_status,
+            "rate": self.rate,
             "can_send": SERIAL.connected() or DEMO_MODE[0] is not None,
             "server_time": time.time(),
         }
@@ -390,6 +394,14 @@ def handle_line(line, src="usb"):
                 STATE.publish({"type": "height", "height": hgt})
             elif f[0] == "TOF":
                 handle_tof(f, src)
+            elif f[0] == "RAT" and len(f) >= 8:
+                # positions/s x10, turns, ok, timeouts, procedures, aborted, ms per turn
+                rate = {"pos_hz": int(f[1]) / 10.0, "turns": int(f[2]), "ok": int(f[3]),
+                        "timeouts": int(f[4]), "procedures": int(f[5]),
+                        "aborted": int(f[6]), "turn_ms": int(f[7])}
+                with STATE.lock:
+                    STATE.rate = rate
+                STATE.publish({"type": "rate", "rate": rate})
             elif f[0] == "CFG" and len(f) >= 2:
                 bearing = int(f[1])
                 with STATE.lock:
