@@ -41,6 +41,7 @@ Usage:
     python map_server.py --port /dev/ttyACM0   # Raspberry Pi
     python map_server.py --replay run.log      # play back a saved log (no board needed)
     python map_server.py --demo                # made-up data (no board needed)
+    python map_server.py --log logs            # + save the lines to logs/run_<date>_<time>.log
     python map_server.py --port /dev/ttyACM0 --tcp 5000   # + the text of pi_receiver.py on :5000
     python map_server.py --ble                 # drone: BLE telemetry only (Pi on the ground)
     python map_server.py --port /dev/ttyACM0 --ble        # car on USB + drone over BLE
@@ -77,6 +78,7 @@ RNG_STATUS = {0: "ok", 1: "немає оцінки", 2: "таймаут", 3: "н
 RE_BEACON = re.compile(r"Beacon IL_B(\d+) at x=(-?\d+) y=(-?\d+) z=(-?\d+) mm")
 RE_LAYOUT_BAD = re.compile(r"Beacon layout: (.*)")
 RE_DISTANCES = re.compile(r"Beacon distances: (.*)")
+RE_LOG_TIME = re.compile(r"^\d\d:\d\d:\d\d\.\d{3} ")  # time at the start of a --log line
 
 
 # --------------------------------------------------------------------------------------
@@ -271,6 +273,45 @@ def tcp_text(kind, rec=None, line=None):
 POS_STATUS_TCP = {0: "OK", 1: "мало маяків", 2: "погана геометрія"}  # pi_receiver wording
 
 
+# --------------------------------------------------------------------------------------
+# Optional log of the raw lines (--log), in the format --replay plays back
+# --------------------------------------------------------------------------------------
+
+class RunLog:
+    """Writes every line from the board to <folder>/run_<date>_<time>.log, as it came.
+
+    Each line starts with the computer's time ("14:05:12.348 "), so a test spot noted by
+    the clock can be found in the log (tools/accuracy.py). Lines that came over BLE (--ble)
+    get a "[ble] " tag after the time, so --replay gives them back to the drone and not to
+    the USB vehicle. Example: "14:05:12.348 [ble] $POS,...".
+    """
+
+    def __init__(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        name = time.strftime("run_%Y-%m-%d_%H-%M-%S.log")
+        self.path = os.path.join(folder, name)
+        self.lock = threading.Lock()  # USB and BLE lines come from two threads
+        # line buffering: every line reaches the disk at once (Ctrl+C or a crash loses nothing)
+        self.fh = open(self.path, "a", encoding="utf-8", buffering=1, newline="\n")
+
+    def write(self, line, src="usb"):
+        now = time.time()
+        stamp = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now % 1 * 1000):03d}"
+        if src != "usb":
+            line = f"[{src}] {line}"
+        line = f"{stamp} {line}"
+        try:
+            with self.lock:
+                self.fh.write(line + "\n")
+        except OSError as e:  # disk full, USB stick removed, ...
+            print(f"Log write failed ({self.path}): {e}. Logging stopped")
+            global RUN_LOG
+            RUN_LOG = None
+
+
+RUN_LOG = None  # RunLog when --log is given
+
+
 def nmea_ok(line):
     """True if the $...*XX checksum matches (XOR of everything between $ and *)."""
     if "*" not in line:
@@ -324,6 +365,8 @@ def handle_line(line, src="usb"):
     line = line.strip()
     if not line:
         return
+    if RUN_LOG is not None:
+        RUN_LOG.write(line, src)
     STATE.last_line_time = time.time()
 
     if "*** Booting" in line and src == "usb":
@@ -579,13 +622,18 @@ def run_replay(path, speed):
             lines = fh.read().splitlines()
         last_t = None
         for line in lines:
+            src = "usb"
+            line = RE_LOG_TIME.sub("", line, count=1)  # "14:05:12.348 " from --log
+            tagged = re.match(r"\[(\w+)\] (.*)", line)  # "[ble] ..." from --log
+            if tagged:
+                src, line = tagged.group(1), tagged.group(2)
             m = re.match(r"\$(POS|RNG|OBS),\d+,(\d+),", line)
             if m and speed > 0:
                 t = int(m.group(2)) / 1000.0
                 if last_t is not None and 0 < t - last_t < 10:
                     time.sleep((t - last_t) / speed)
                 last_t = t
-            handle_line(line)
+            handle_line(line, src)
         print("Replay finished, starting again in 3 s")
         time.sleep(3)
         handle_line("*** Booting (replay restart) ***")
@@ -820,12 +868,20 @@ def main():
     ap.add_argument("--tcp", type=int, metavar="PORT",
                     help="also send the text lines of pi_receiver.py (--rng --raw) on this TCP "
                          "port, e.g. 5000, for a serial terminal app on the tablet")
+    ap.add_argument("--log", metavar="FOLDER",
+                    help="save every line from the board to FOLDER/run_<date>_<time>.log "
+                         "(play it back later with --replay)")
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # show the URLs at once, also when piped
+    if args.log and args.replay:
+        ap.error("--log saves live data; it makes no sense with --replay")
 
-    global TCP
+    global TCP, RUN_LOG
     if args.tcp:
         TCP = TcpText(args.tcp)
+    if args.log:
+        RUN_LOG = RunLog(args.log)
+        print(f"Logging to {RUN_LOG.path}")
 
     if args.x_bearing is not None:
         STATE.frame_bearing_override = args.x_bearing
