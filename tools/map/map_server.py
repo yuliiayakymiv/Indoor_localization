@@ -78,6 +78,7 @@ RNG_STATUS = {0: "ok", 1: "немає оцінки", 2: "таймаут", 3: "н
 RE_BEACON = re.compile(r"Beacon IL_B(\d+) at x=(-?\d+) y=(-?\d+) z=(-?\d+) mm")
 RE_LAYOUT_BAD = re.compile(r"Beacon layout: (.*)")
 RE_DISTANCES = re.compile(r"Beacon distances: (.*)")
+RE_LOG_TIME = re.compile(r"^\d\d:\d\d:\d\d\.\d{3} ")  # time at the start of a --log line
 
 
 # --------------------------------------------------------------------------------------
@@ -279,8 +280,10 @@ POS_STATUS_TCP = {0: "OK", 1: "мало маяків", 2: "погана геом
 class RunLog:
     """Writes every line from the board to <folder>/run_<date>_<time>.log, as it came.
 
-    USB lines are written unchanged; lines that came over BLE (--ble) get a "[ble] " prefix,
-    so --replay gives them back to the drone and not to the USB vehicle.
+    Each line starts with the computer's time ("14:05:12.348 "), so a test spot noted by
+    the clock can be found in the log (tools/accuracy.py). Lines that came over BLE (--ble)
+    get a "[ble] " tag after the time, so --replay gives them back to the drone and not to
+    the USB vehicle. Example: "14:05:12.348 [ble] $POS,...".
     """
 
     def __init__(self, folder):
@@ -292,8 +295,11 @@ class RunLog:
         self.fh = open(self.path, "a", encoding="utf-8", buffering=1, newline="\n")
 
     def write(self, line, src="usb"):
+        now = time.time()
+        stamp = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now % 1 * 1000):03d}"
         if src != "usb":
             line = f"[{src}] {line}"
+        line = f"{stamp} {line}"
         try:
             with self.lock:
                 self.fh.write(line + "\n")
@@ -617,6 +623,7 @@ def run_replay(path, speed):
         last_t = None
         for line in lines:
             src = "usb"
+            line = RE_LOG_TIME.sub("", line, count=1)  # "14:05:12.348 " from --log
             tagged = re.match(r"\[(\w+)\] (.*)", line)  # "[ble] ..." from --log
             if tagged:
                 src, line = tagged.group(1), tagged.group(2)

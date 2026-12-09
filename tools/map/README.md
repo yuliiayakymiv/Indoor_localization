@@ -53,12 +53,17 @@ a wall seen at a grazing angle flickers as moving (below 10 % of the scans).
 
 saves every line from the board to `logs/run_<date>_<time>.log` (the folder is created if
 needed; one new file per start). The lines are written as they come, so nothing is lost on
-Ctrl+C. Play the run back later without a board:
+Ctrl+C. Each line starts with the computer's time, so a test spot noted by the clock can be
+found later (`../accuracy.py`):
+
+    14:05:12.348 $POS,41,183220,1520,870,0,0*4A
+
+Play the run back later without a board (logs without the time play back too):
 
     python map_server.py --replay logs/run_2026-11-30_14-05-12.log
 
 `--log` also works with `--demo` (handy for a test); it cannot be combined with `--replay`.
-With `--ble`, the lines that came over BLE are saved with a `[ble] ` prefix, so the replay
+With `--ble`, the lines that came over BLE get a `[ble] ` tag after the time, so the replay
 gives them back to the drone, not to the vehicle on USB.
 
 ## What the map shows
