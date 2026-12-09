@@ -47,6 +47,20 @@ a wall seen at a grazing angle flickers as moving (below 10 % of the scans).
 
     python3 test_obstacle_map.py     # obstacle map + BLE frame tests, no hardware
 
+## Saving a run (`--log`)
+
+    python map_server.py --port COM10 --log logs
+
+saves every line from the board to `logs/run_<date>_<time>.log` (the folder is created if
+needed; one new file per start). The lines are written as they come, so nothing is lost on
+Ctrl+C. Play the run back later without a board:
+
+    python map_server.py --replay logs/run_2026-11-30_14-05-12.log
+
+`--log` also works with `--demo` (handy for a test); it cannot be combined with `--replay`.
+With `--ble`, the lines that came over BLE are saved with a `[ble] ` prefix, so the replay
+gives them back to the drone, not to the vehicle on USB.
+
 ## What the map shows
 - beacons `B1..B3` at the coordinates the mobile node prints at boot (`Beacon IL_B<n> at x=...`)
   and repeats every 5 rounds (`$BCN`), so the map can be opened at any time;

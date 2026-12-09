@@ -41,6 +41,7 @@ Usage:
     python map_server.py --port /dev/ttyACM0   # Raspberry Pi
     python map_server.py --replay run.log      # play back a saved log (no board needed)
     python map_server.py --demo                # made-up data (no board needed)
+    python map_server.py --log logs            # + save the lines to logs/run_<date>_<time>.log
     python map_server.py --port /dev/ttyACM0 --tcp 5000   # + the text of pi_receiver.py on :5000
     python map_server.py --ble                 # drone: BLE telemetry only (Pi on the ground)
     python map_server.py --port /dev/ttyACM0 --ble        # car on USB + drone over BLE
@@ -271,6 +272,40 @@ def tcp_text(kind, rec=None, line=None):
 POS_STATUS_TCP = {0: "OK", 1: "мало маяків", 2: "погана геометрія"}  # pi_receiver wording
 
 
+# --------------------------------------------------------------------------------------
+# Optional log of the raw lines (--log), in the format --replay plays back
+# --------------------------------------------------------------------------------------
+
+class RunLog:
+    """Writes every line from the board to <folder>/run_<date>_<time>.log, as it came.
+
+    USB lines are written unchanged; lines that came over BLE (--ble) get a "[ble] " prefix,
+    so --replay gives them back to the drone and not to the USB vehicle.
+    """
+
+    def __init__(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        name = time.strftime("run_%Y-%m-%d_%H-%M-%S.log")
+        self.path = os.path.join(folder, name)
+        self.lock = threading.Lock()  # USB and BLE lines come from two threads
+        # line buffering: every line reaches the disk at once (Ctrl+C or a crash loses nothing)
+        self.fh = open(self.path, "a", encoding="utf-8", buffering=1, newline="\n")
+
+    def write(self, line, src="usb"):
+        if src != "usb":
+            line = f"[{src}] {line}"
+        try:
+            with self.lock:
+                self.fh.write(line + "\n")
+        except OSError as e:  # disk full, USB stick removed, ...
+            print(f"Log write failed ({self.path}): {e}. Logging stopped")
+            global RUN_LOG
+            RUN_LOG = None
+
+
+RUN_LOG = None  # RunLog when --log is given
+
+
 def nmea_ok(line):
     """True if the $...*XX checksum matches (XOR of everything between $ and *)."""
     if "*" not in line:
@@ -324,6 +359,8 @@ def handle_line(line, src="usb"):
     line = line.strip()
     if not line:
         return
+    if RUN_LOG is not None:
+        RUN_LOG.write(line, src)
     STATE.last_line_time = time.time()
 
     if "*** Booting" in line and src == "usb":
@@ -579,13 +616,17 @@ def run_replay(path, speed):
             lines = fh.read().splitlines()
         last_t = None
         for line in lines:
+            src = "usb"
+            tagged = re.match(r"\[(\w+)\] (.*)", line)  # "[ble] ..." from --log
+            if tagged:
+                src, line = tagged.group(1), tagged.group(2)
             m = re.match(r"\$(POS|RNG|OBS),\d+,(\d+),", line)
             if m and speed > 0:
                 t = int(m.group(2)) / 1000.0
                 if last_t is not None and 0 < t - last_t < 10:
                     time.sleep((t - last_t) / speed)
                 last_t = t
-            handle_line(line)
+            handle_line(line, src)
         print("Replay finished, starting again in 3 s")
         time.sleep(3)
         handle_line("*** Booting (replay restart) ***")
@@ -820,12 +861,20 @@ def main():
     ap.add_argument("--tcp", type=int, metavar="PORT",
                     help="also send the text lines of pi_receiver.py (--rng --raw) on this TCP "
                          "port, e.g. 5000, for a serial terminal app on the tablet")
+    ap.add_argument("--log", metavar="FOLDER",
+                    help="save every line from the board to FOLDER/run_<date>_<time>.log "
+                         "(play it back later with --replay)")
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # show the URLs at once, also when piped
+    if args.log and args.replay:
+        ap.error("--log saves live data; it makes no sense with --replay")
 
-    global TCP
+    global TCP, RUN_LOG
     if args.tcp:
         TCP = TcpText(args.tcp)
+    if args.log:
+        RUN_LOG = RunLog(args.log)
+        print(f"Logging to {RUN_LOG.path}")
 
     if args.x_bearing is not None:
         STATE.frame_bearing_override = args.x_bearing
