@@ -14,7 +14,7 @@ and sensors, and the Raspberry Pi.
   USB → Raspberry Pi 5                D6/D7 ↔ StellarH7V2 (ArduPilot)
   (map server on the car)               ├─ SEN0648 laser, down      (UART3)
                                         ├─ MicoAir MTF-02 flow, down (UART2)
-                                        ├─ compass                  (I2C)
+                                        ├─ Matek CAN-L4-3100 compass (CAN)
                                         └─ RC receiver              (UART4)
                                       BLE advertisements → Raspberry Pi
                Raspberry Pi 5 ──Wi-Fi──► tablet / phone: http://<Pi>:8000
@@ -29,7 +29,7 @@ and sensors, and the Raspberry Pi.
 | DFRobot SEN0648 (TOFSense F2P), 50 m laser | 1 | drone, looking down |
 | MicoAir MTF-02 optical flow (PMW3901 + short lidar) | 1 | drone, looking down |
 | StellarH7V2 flight controller (ArduCopter) | 1 | drone |
-| External compass (I2C) | 1 | drone, on a short mast |
+| Matek CAN-L4-3100 compass (DroneCAN) | 1 | drone, on a short mast |
 | Matek Micro BEC 12S | 1 | drone: 5 V for the sensor head |
 | Raspberry Pi 5 + USB-C PD power bank (5 V / 3 A) | 1 | car, or on the ground for the drone |
 | CP2102 USB-UART adapter (3.3 V) | 1 | one-time setup of SEN0648 / MTF-02 |
@@ -100,8 +100,8 @@ Remove the protective film from the VL53L7CX.
 | TX2 / RX2 (SERIAL2) | MTF-02 RX / TX | `SERIAL2_PROTOCOL=2`, `FLOW_TYPE=5` |
 | TX3 / RX3 (SERIAL3) | SEN0648 blue (RX) / green (TX) | `SERIAL3_PROTOCOL=9`, `RNGFND1_TYPE=37` |
 | RX4 (SERIAL4) | RC receiver | default |
-| SDA / SCL | compass | `COMPASS_ENABLE=1` |
-| 5V / GND pads | SEN0648 red / black, MTF-02 5V / GND, compass | |
+| CAN1 port | Matek CAN-L4-3100 compass (power over the CAN cable) | `CAN_P1_DRIVER=1`, `CAN_D1_PROTOCOL=1`, `COMPASS_ENABLE=1` |
+| 5V / GND pads | SEN0648 red / black, MTF-02 5V / GND | |
 | — | UART6 (SERIAL5), UART7 (SERIAL6) free | |
 
 Sensor head power on the drone:
