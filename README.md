@@ -120,17 +120,19 @@ On Windows, build from a path without spaces or non-ASCII characters (e.g. `C:\d
 
 From an "nRF Connect SDK v3.4.2" terminal in `cs/cs_multi_initiator`:
 
-    # beacons, one per board (id 1, 2, 3, 4)
+    # beacons, one per board: car (3 beacons, id 1..3)
     west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_b1 --pristine -- "-DEXTRA_CONF_FILE=beacon.conf" -DCONFIG_IL_BEACON_ID=1
+    # beacons for the drone (4 beacons, id 1..4): every beacon needs IL_NUM_BEACONS=4
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_b1 --pristine -- "-DEXTRA_CONF_FILE=beacon.conf" -DCONFIG_IL_BEACON_ID=1 -DCONFIG_IL_NUM_BEACONS=4
 
     # mobile node on the car (text over USB to the Pi, forward ToF)
     west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_car --pristine -- -DEXTRA_CONF_FILE=car.conf
 
     # mobile node on the drone (BLE telemetry, MAVLink to the flight controller, fast profile);
     # the bearing of the x axis is measured on site (docs/hardware.md)
-    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- "-DEXTRA_CONF_FILE=drone.conf;fast.conf" -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- "-DEXTRA_CONF_FILE=drone.conf;fast.conf" -DCONFIG_IL_NUM_BEACONS=4 -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
 
-    # with 4 beacons add -DCONFIG_IL_NUM_BEACONS=4 to every build, beacons included
+    # IL_NUM_BEACONS must be the same on the mobile node and on all beacons
 
     # flash
     .\flash.ps1 -List

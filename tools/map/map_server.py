@@ -42,7 +42,7 @@ Usage:
     python map_server.py --replay run.log      # play back a saved log (no board needed)
     python map_server.py --demo                # made-up data (no board needed)
     python map_server.py --log logs            # + save the lines to logs/run_<date>_<time>.log
-    python map_server.py --port /dev/ttyACM0 --tcp 5000   # + the text of pi_receiver.py on :5000
+    python map_server.py --port /dev/ttyACM0 --tcp 5000   # + raw text lines on TCP :5000
     python map_server.py --ble                 # drone: BLE telemetry only (Pi on the ground)
     python map_server.py --port /dev/ttyACM0 --ble        # car on USB + drone over BLE
 
@@ -213,7 +213,7 @@ def resend_mode_if_needed():
 
 
 # --------------------------------------------------------------------------------------
-# Optional text output on a TCP port (--tcp), same lines as pi_receiver.py --rng --raw,
+# Optional text output on a TCP port (--tcp), for a serial terminal app (positions, distances, raw lines),
 # so a "Serial WiFi Terminal" on the tablet keeps working next to the map
 # --------------------------------------------------------------------------------------
 
@@ -251,7 +251,7 @@ TCP = None  # TcpText when --tcp is given
 
 
 def tcp_text(kind, rec=None, line=None):
-    """Format like pi_receiver.py: positions, distances, and '# ' + other lines."""
+    """Text lines for the TCP terminal: positions, distances, and '# ' + other lines."""
     if TCP is None:
         return
     if kind == "pos":
@@ -270,7 +270,7 @@ def tcp_text(kind, rec=None, line=None):
         TCP.send(f"# {line}")
 
 
-POS_STATUS_TCP = {0: "OK", 1: "мало маяків", 2: "погана геометрія"}  # pi_receiver wording
+POS_STATUS_TCP = {0: "OK", 1: "мало маяків", 2: "погана геометрія"}
 
 
 # --------------------------------------------------------------------------------------
@@ -281,7 +281,7 @@ class RunLog:
     """Writes every line from the board to <folder>/run_<date>_<time>.log, as it came.
 
     Each line starts with the computer's time ("14:05:12.348 "), so a test spot noted by
-    the clock can be found in the log (tools/accuracy.py). Lines that came over BLE (--ble)
+    the clock can be found in the log. Lines that came over BLE (--ble)
     get a "[ble] " tag after the time, so --replay gives them back to the drone and not to
     the USB vehicle. Example: "14:05:12.348 [ble] $POS,...".
     """
@@ -474,7 +474,7 @@ def handle_line(line, src="usb"):
             pass
         return
 
-    tcp_text("raw", line=line)  # log lines and broken messages, like pi_receiver --raw
+    tcp_text("raw", line=line)  # log lines and broken messages
 
     m = RE_BEACON.search(line)
     if m:
@@ -866,7 +866,7 @@ def main():
     ap.add_argument("--speed", type=float, default=1.0, help="replay speed (0 = no delays)")
     ap.add_argument("--http-port", type=int, default=8000)
     ap.add_argument("--tcp", type=int, metavar="PORT",
-                    help="also send the text lines of pi_receiver.py (--rng --raw) on this TCP "
+                    help="also send the text lines (positions, distances, raw lines) on this TCP "
                          "port, e.g. 5000, for a serial terminal app on the tablet")
     ap.add_argument("--log", metavar="FOLDER",
                     help="save every line from the board to FOLDER/run_<date>_<time>.log "
@@ -914,7 +914,7 @@ def main():
     for ip in lan_ips():
         print(f"     http://{ip}:{args.http_port}   (from a tablet / phone in the same Wi-Fi)")
     if args.tcp:
-        print(f"Text lines (like pi_receiver.py) on TCP port {args.tcp}")
+        print(f"Text lines on TCP port {args.tcp}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

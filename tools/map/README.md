@@ -54,7 +54,7 @@ a wall seen at a grazing angle flickers as moving (below 10 % of the scans).
 saves every line from the board to `logs/run_<date>_<time>.log` (the folder is created if
 needed; one new file per start). The lines are written as they come, so nothing is lost on
 Ctrl+C. Each line starts with the computer's time, so a test spot noted by the clock can be
-found later (`../accuracy.py`):
+found later:
 
     14:05:12.348 $POS,41,183220,1520,870,0,0*4A
 
@@ -84,9 +84,9 @@ On the car the mobile node is plugged into the Pi by USB (`/dev/ttyACM0`, text +
 the drone the Pi receives the BLE telemetry with its own Bluetooth (`--ble`); it can stay on
 the ground (indoor range ~10 m). The service below does both: it reads USB when the node is
 plugged in and listens for the drone at the same time. The Pi runs the server at boot; the
-tablet opens `http://<Pi IP>:8000`. `--tcp 5000` also sends the same text
-lines as the old `pi_receiver.py`, so a "Serial WiFi Terminal" app on `<Pi IP>:5000` still works
-(only one program can read `/dev/ttyACM0`, so do not run `pi_receiver.py` next to it).
+tablet opens `http://<Pi IP>:8000`. `--tcp 5000` also sends the raw text
+lines on TCP, so a "Serial WiFi Terminal" app on `<Pi IP>:5000` still works (only one program
+can read `/dev/ttyACM0`, so do not run another serial reader next to it).
 
     scp -r tools pi@<Pi IP>:~/tools
     ssh pi@<Pi IP>

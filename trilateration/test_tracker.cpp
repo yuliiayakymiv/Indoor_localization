@@ -52,7 +52,7 @@ static Point3D rect(double t, float speed, float z) {
     return {x0, y0 + h - s, z};
 }
 
-// ---- the old firmware filter (cs_pos.c), for comparison ----
+// ---- the old firmware filter (former cs_pos.c, removed), for comparison ----
 struct OldBeacon { std::vector<float> buf; float rej = 0; };
 static float median(std::vector<float> v) {
     std::sort(v.begin(), v.end());

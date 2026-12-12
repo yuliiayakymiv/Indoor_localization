@@ -1,6 +1,6 @@
 # cs_multi_initiator (Seeed XIAO nRF54L15, NCS 3.4.2)
 
-Mobile node of the indoor localization system (tasks **NRF-02**, **NRF-04** + 2D position).
+Mobile node (the "sensor head" on the car or the drone) of the indoor localization system.
 Connects to several Channel Sounding beacons at once and measures the distance to them
 **one at a time** (round-robin), then prints one measurement line per beacon and the computed X/Y on the UART.
 
@@ -22,21 +22,25 @@ Build); its reflector part is based on Nordic's `ras_reflector` sample.
 4. The LED is on as soon as the board runs and blinks (1 Hz) when all beacons are connected
    and set up (see "Status LED" below).
 
-5. Every result of a turn goes through the distance filter `src/cs_pos.c`: a single spike
-   (more than 0.3 m from the median of the beacon's last 5 accepted distances) is dropped,
-   two consistent jumps in a row are taken as real movement, and after a timeout the last
-   distance is kept for up to 10 s, so one missed turn does not lose the position.
-6. After every round: 2D position from the filtered distances with Sofia's trilateration
-   (`../../trilateration`, `Trilateration::calculate_2d_position`, used as is through
-   `src/trilat_bridge.cpp`). The 3D CS distance is first reduced to the floor plane with the
-   beacon/mobile heights. The `$RNG` lines stay unfiltered (one per turn).
-7. MAVLink (`CONFIG_IL_MAVLINK`, on by default for the mobile node): HEARTBEAT once a second
-   and VISION_POSITION_ESTIMATE after every position, MAVLink v2 on pins D6 (TX) / D7 (RX),
-   115200 baud, made by `../../mavlink/mavlink_packer.cpp` (`src/mavlink_bridge.cpp`). The text
-   output stays on USB. Needs the submodule: `git submodule update --init lib/mavlink`.
-   Before connecting a flight controller, check in the packer: the y axis (only z is
-   negated for NED, our plane is z up / y counter-clockwise), the system / component id of the
-   heartbeat (now the same as an autopilot), and the rate (one position per round, ~4-5 s).
+5. After every turn (not once per round) the distance goes into the position tracker
+   (`../../trilateration/tracker.cpp`, through `src/trilat_bridge.cpp`). Per beacon it drops
+   a single spike (more than 0.35 m off while standing still, e.g. a reflection), takes two
+   jumps in a row as real movement, and keeps the last distance for a while when a turn
+   times out, so one missed turn does not lose the position. The `$RNG` lines stay
+   unfiltered.
+6. Position with Sofia's trilateration (`Trilateration::calculate_2d_position` /
+   `calculate_3d_position`), two modes (`CONFIG_IL_DEFAULT_MODE_DRONE`, switched at run time
+   with `$MODE,CAR` / `$MODE,DRONE`):
+   - **CAR:** 2D with IL_B1..IL_B3 (IL_B4 is not ranged). The 3D CS distance is first reduced
+     to the floor plane with the beacon / antenna heights.
+   - **DRONE:** 3D with every beacon; z is refined with the downward laser (from the flight
+     controller over MAVLink, or `$LSR` lines), obstacles under the drone are sent as `$OBS`.
+7. MAVLink (`CONFIG_IL_MAVLINK`, on by default for the mobile node): MAVLink v2 on pins
+   D6 (TX) / D7 (RX), 115200 baud, made by `../../mavlink/mavlink_packer.cpp`
+   (`src/mavlink_bridge.cpp`): HEARTBEAT once a second, VISION_POSITION_ESTIMATE (turned to
+   North/East/Down, with covariance) after every position, the EKF origin. The text output
+   stays on USB. Needs the submodule: `git submodule update --init lib/mavlink`. Details in
+   "MAVLink with the flight controller" below.
 
 ## Beacon layout and coordinate plane
 The coordinate plane is built from the distances **between** the beacons:
@@ -69,15 +73,16 @@ One bad link does not block the system forever:
 **Manual (`-DCONFIG_IL_AUTO_LAYOUT=n`, mobile node only).** The distances are
 `BEACON_D12_MM`, `BEACON_D13_MM`, `BEACON_D23_MM` at the top of `src/main.c` (tape measure).
 
-`beacon_z_mm` = antenna height of each beacon, `MOBILE_Z_MM` = antenna height of the mobile
-board (both 0 now: everything on one level).
+Heights: IL_B1..IL_B3 stand on one level (z = 0); IL_B4 is placed from its distances, its
+height from the tape (`CONFIG_IL_BEACON4_Z_MM`) or from d14. The car antenna height above the
+beacon level is `CONFIG_IL_CAR_ANTENNA_Z_MM` (`car.conf`).
 
-## Position message (SYS-03)
+## Position message
 Once per round:
 
     $POS,<seq>,<t_ms>,<x_mm>,<y_mm>,<z_mm>,<status>*<XX>
 
-`z_mm` is 0 for the 2D demo. `status`: `0` OK, `1` fewer than 3 fresh distances,
+`z_mm` is 0 in CAR mode (2D). `status`: `0` OK, `1` fewer than 3 fresh distances,
 `2` beacons on one line, the beacon distances do not form a triangle, or the calculation
 failed (then x, y are 0).
 
@@ -89,7 +94,7 @@ reader started later (the map, `../../tools/map`) still gets the beacon coordina
 
 If the layout could not be built, `E: Beacon layout: <reason>` is repeated instead.
 
-## Measurement message (NRF-02)
+## Measurement message
 One line per beacon per round, NMEA-style:
 
     $RNG,<seq>,<t_ms>,<beacon_id>,<dist_mm>,<status>*<XX>
@@ -192,7 +197,7 @@ position rate is set by the time per beacon. Default: 3 estimates per beacon, a 
 every 5 events of a 40-55 ms connection, all 72 channels: ~1-1.5 s per beacon, a position
 every ~1.5 s, 1-2 s late. `fast.conf` (add it to car.conf / drone.conf):
 
-    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE="drone.conf;fast.conf" -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
+    west build -b xiao_nrf54l15/nrf54l15/cpuapp -d build_drone --pristine -- -DEXTRA_CONF_FILE="drone.conf;fast.conf" -DCONFIG_IL_NUM_BEACONS=4 -DCONFIG_IL_FRAME_X_BEARING_DEG=<deg>
 
 | Setting | Default | fast.conf | Why |
 |---|---|---|---|
@@ -275,10 +280,11 @@ the board and any battery, wait 10 s, plug it straight into the PC and use `-Era
 
 ## Status
 Compiles on NCS 3.4.2 for `xiao_nrf54l15/nrf54l15/cpuapp` (mobile node and beacons).
-Tested on hardware with 3 beacons, last on 19.11.2026 (details and numbers in the
-[top-level README](../../README.md#results)):
-- automatic layout, ranging, filter, `$POS` and the map work end to end, also with the mobile
-  node on a car with a Raspberry Pi;
+Tested on hardware (final results in the [top-level README](../../README.md#results)):
+- car, 3 beacons (19.11.2026): automatic layout, ranging, filter, `$POS` and the live map
+  work end to end with the mobile node on a car with a Raspberry Pi;
+- drone, 4 beacons (December 2026): 3D position with the laser height, MAVLink to ArduPilot
+  (checked in Mission Planner), BLE telemetry to the map, indoor flight in a ~10 m zone;
 - mobile-to-beacon distances ±0.10–0.26 m at 1–3 m with vertical antennas and nobody close by
   (re-checked 19.11 at 1 / 1.5 / 2 / 2.5 / 3 m; the constants were left unchanged);
 - beacon-to-beacon distances 0.22–0.35 m short on a good placement, up to 1.2 m on a bad one;

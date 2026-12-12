@@ -5,7 +5,7 @@
  */
 
 /** @file
- *  @brief Multi-beacon Channel Sounding initiator (Indoor localization, NRF-02 + NRF-04)
+ *  @brief Multi-beacon Channel Sounding initiator (Indoor localization)
  *
  *  Based on Nordic's ras_initiator sample (NCS 3.4.2) with our distance calibration.
  *
@@ -106,7 +106,7 @@ BUILD_ASSERT(MY_BEACON_ID <= NUM_BEACONS, "CONFIG_IL_BEACON_ID is above CONFIG_I
 /* Timeout of each step of the per-beacon setup (security, discovery, CS config...) */
 #define SETUP_STEP_TIMEOUT_MS (5000)
 
-/* ---- Beacon layout (SYS-04) --------------------------------------------------------------
+/* ---- Beacon layout --------------------------------------------------------------------
  * The coordinate plane is built from the distances BETWEEN the beacons (antenna to antenna):
  *
  *        y ^
@@ -165,8 +165,8 @@ static bool layout_ready;
 
 /* ---- Distance calibration ----
  * IFFT re-fitted on 18.11.2026 with the external antennas and the 2048-point FFT:
- * drone <-> IL_B3 at 0.5-4 m, 3 spots, data in calib_all.csv, tool calibrate.py
- * (fit error ~9 cm). Phase and RTT were worse / mostly unavailable, so weight 0.
+ * drone <-> IL_B3 at 0.5-4 m, 3 spots, linear fit of the raw IFFT ($RAW lines, see
+ * README "Status") (fit error ~9 cm). Phase and RTT were worse / mostly unavailable, so weight 0.
  * Old values: IFFT 1.30 / 0.70, weights IFFT 0.5, RTT 0.5.
  * Actual_distance = (Raw_measurement - OFFSET) / SLOPE
  * Fitted on two XIAO nRF54L15 boards; re-measure if the hardware changes.
@@ -186,7 +186,7 @@ static bool layout_ready;
 #define CHANNEL_INDEX_OFFSET (2)
 #define TONE_QI_OK_TONE_COUNT_THRESHOLD (15)
 
-/* ---- NRF-02: status codes of a measurement line ---- */
+/* ---- Status codes of a measurement line ($RNG) ---- */
 enum il_status {
 	IL_STATUS_OK = 0,            /* fresh, valid distance */
 	IL_STATUS_NO_ESTIMATE = 1,   /* CS ran, but no usable estimate (bad quality) */
@@ -1444,7 +1444,7 @@ static float calibrated_distance(struct beacon *b, bool *valid)
 }
 
 /* ------------------------------------------------------------------------- */
-/* NRF-02: measurement message on the UART                                    */
+/* $RNG measurement message on the UART                                       */
 /*   $RNG,<seq>,<t_ms>,<beacon_id>,<dist_mm>,<status>*<XX>\r\n                 */
 /* ------------------------------------------------------------------------- */
 
@@ -1566,7 +1566,7 @@ static void il_filter_add(const struct beacon *b)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Position (tracker + Sofia's trilateration) + $POS message (SYS-03)         */
+/* Position (tracker + Sofia's trilateration) + $POS message                  */
 /*   $POS,<seq>,<t_ms>,<x_mm>,<y_mm>,<z_mm>,<status>*<XX>\r\n                 */
 /* ------------------------------------------------------------------------- */
 
