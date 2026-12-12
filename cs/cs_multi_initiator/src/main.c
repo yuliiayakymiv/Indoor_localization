@@ -7,8 +7,7 @@
 /** @file
  *  @brief Multi-beacon Channel Sounding initiator (Indoor localization, NRF-02 + NRF-04)
  *
- *  Based on Nordic's ras_initiator sample (NCS 3.4.2) and our single-beacon version in
- *  ../cs_initiator (calibration constants are copied from there).
+ *  Based on Nordic's ras_initiator sample (NCS 3.4.2) with our distance calibration.
  *
  *  What it does:
  *   1. Scans for beacons that advertise the name "IL_B<id>" (id = 1..CONFIG_IL_NUM_BEACONS)

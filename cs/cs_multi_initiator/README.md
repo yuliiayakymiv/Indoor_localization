@@ -4,9 +4,9 @@ Mobile node of the indoor localization system (tasks **NRF-02**, **NRF-04** + 2D
 Connects to several Channel Sounding beacons at once and measures the distance to them
 **one at a time** (round-robin), then prints one measurement line per beacon and the computed X/Y on the UART.
 
-Based on `../cs_initiator` (Nordic `ras_initiator` sample + our calibration).
+Based on Nordic's `ras_initiator` sample (NCS 3.4.2) with our calibration (see "Status").
 The **beacon** firmware is built from the same sources (`CONFIG_IL_BEACON_ID` = 1..4, see
-Build); `../cs_reflector` is the older beacon that does not measure the other beacons.
+Build); its reflector part is based on Nordic's `ras_reflector` sample.
 
 ## How it works
 1. Scans for beacons advertising the name `IL_B1`, `IL_B2`, ... `IL_B<N>` and keeps one
@@ -18,7 +18,7 @@ Build); `../cs_reflector` is the older beacon that does not measure the other be
    Only one CS session runs at a time (Nordic's recommendation: concurrent CS on several
    links is not reliably scheduled).
 3. Distance = calibrated median of the last 5 estimates of that beacon
-   (calibration constants are the ones from `../cs_initiator`).
+   (calibration constants at the top of `src/main.c`).
 4. The LED is on as soon as the board runs and blinks (1 Hz) when all beacons are connected
    and set up (see "Status LED" below).
 
@@ -267,8 +267,10 @@ Besides `HEARTBEAT` and `VISION_POSITION_ESTIMATE` (turned to North/East/Down wi
 ArduPilot parameters: `../../ardupilot/drone_stellarh7v2.param`.
 
 ## Flash
-Same as `../cs_initiator`: use pyOCD (`.\flash.ps1 -List`, then `.\flash.ps1 -Probe <ID>`),
-not `west flash`. For a beacon pass its hex:
+Use pyOCD (`.\flash.ps1 -List`, then `.\flash.ps1 -Probe <ID>`), not `west flash`: the
+OpenOCD runner of `west flash` can leave the end of the image unprogrammed (`MPU FAULT` right
+after boot; re-flash with `-Erase` once). If flashing fails with "Examination failed", unplug
+the board and any battery, wait 10 s, plug it straight into the PC and use `-Erase`. For a beacon pass its hex:
 `.\flash.ps1 -Probe <ID> -Hex build_b1\cs_multi_initiator\zephyr\zephyr.hex`.
 
 ## Status
