@@ -1,7 +1,7 @@
 /*
  * Reflector role of a beacon (beacon build only, CONFIG_IL_BEACON_ID > 0).
  *
- * Based on Nordic's ras_reflector sample (../../cs_reflector). Differences:
+ * Based on Nordic's ras_reflector sample (NCS 3.4.2). Differences:
  *  - the advertisement also carries the distances this beacon measured to the other
  *    beacons (see il_beacon.h), so the mobile node can build the coordinate plane;
  *  - after a disconnect the beacon advertises again instead of rebooting (a reboot would

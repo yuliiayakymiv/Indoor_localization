@@ -42,21 +42,16 @@ Wiring and parts: [`docs/hardware.md`](docs/hardware.md). Drone bring-up:
 | Folder | What it is |
 |---|---|
 | [`cs/cs_multi_initiator`](cs/cs_multi_initiator/README.md) | **Main firmware.** Mobile node and, with `beacon.conf`, the beacons. Message formats, the coordinate plane, filtering, MAVLink, all options. |
-| [`cs/cs_initiator`](cs/cs_initiator/README.md) | Single-beacon CS initiator (Nordic `ras_initiator` + our calibration). Where the calibration constants come from. |
-| [`cs/cs_reflector`](cs/cs_reflector/README.md) | Older beacon firmware (does not measure the other beacons). |
 | `trilateration/` | Position math: 2D / 3D trilateration, the position tracker, the laser height logic (`height_fusion.cpp`); `test_tracker.cpp` runs on a PC. |
 | `tof/` | Forward ToF scan: 8x8 VL53L7CX frame → level 8-sector scan (attitude, floor / ceiling rejection); `test_tof_scan.cpp` runs on a PC. |
 | `lib/vl53l7cx_uld` | ST's VL53L7CX ULD driver 2.0.0 (BSD-3) with our Zephyr platform layer. |
-| [`docs/`](docs/hardware.md) | Hardware, wiring, mounting, on-site measurements; drone bring-up. |
+| [`docs/`](docs/hardware.md) | Hardware, wiring, mounting, on-site measurements; drone bring-up ([`drone_setup.md`](docs/drone_setup.md)). |
 | `ardupilot/` | ArduCopter parameter file for the drone (StellarH7V2). |
 | `mavlink/` | Packs the position into MAVLink (`VISION_POSITION_ESTIMATE`, heartbeat); `test_mavlink_packer.cpp` runs on a PC. |
 | `lib/mavlink` | MAVLink C library (git submodule, header-only). |
-| `uart/`, `uart_test/` | UART sender and its hardware test app. |
-| `CMakeLists.txt` (root) | Zephyr app that builds trilateration + MAVLink + UART together. |
-| `nRF54L15_files/` | Early test app (trilateration on the board). |
 | [`tools/map/`](tools/map/README.md) | **Live map** server (laptop or Raspberry Pi, opens on a tablet): car on USB, drone over BLE, obstacle map (static / moving), systemd unit for the Pi, Pi setup; `test_obstacle_map.py` runs on a PC. |
 | `tools/mavlink_check.py` | Checks the MAVLink output of pin D6 (on the Pi's UART or a USB-UART adapter): finds the frames, verifies checksums, decodes them. |
-| `tools/laptop_receiver.py` | Old serial reader from the RSSI stage. |
+| [`enclosures/`](enclosures/README.md) | 3D-printable beacon case and drone antenna mast (STL files). |
 
 After cloning, fetch the submodule:
 
