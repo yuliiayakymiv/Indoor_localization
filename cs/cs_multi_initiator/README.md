@@ -276,14 +276,14 @@ the board and any battery, wait 10 s, plug it straight into the PC and use `-Era
 ## Status
 Compiles on NCS 3.4.2 for `xiao_nrf54l15/nrf54l15/cpuapp` (mobile node and beacons).
 Tested on hardware with 3 beacons, last on 19.11.2026 (details and numbers in the
-[top-level README](../../README.md#status-19-november-2026)):
+[top-level README](../../README.md#results)):
 - automatic layout, ranging, filter, `$POS` and the map work end to end, also with the mobile
   node on a car with a Raspberry Pi;
 - mobile-to-beacon distances ±0.10–0.26 m at 1–3 m with vertical antennas and nobody close by
   (re-checked 19.11 at 1 / 1.5 / 2 / 2.5 / 3 m; the constants were left unchanged);
 - beacon-to-beacon distances 0.22–0.35 m short on a good placement, up to 1.2 m on a bad one;
-- after lost links one beacon can get stuck with `CS enable failed (err -13)` /
-  `status 0x0c` (re-plug the mobile node); to fix in `ranging_turn()`;
+- after lost links one beacon could get stuck with `CS enable failed (err -13)` /
+  `status 0x0c`; fixed: `ranging_turn()` now disables CS and retries;
 - once `SoftDevice Controller ASSERT: 135, 301` (controller crash, the board reboots) after
   ~110 s, while switching CS from B1 to B2 (16.11); cause unknown.
 
