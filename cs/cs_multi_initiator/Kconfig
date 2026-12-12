@@ -172,6 +172,25 @@ config IL_LASER_FROM_FC
 	  controller on the MAVLink UART RX (pin D7). In ArduPilot: SERIALx_PROTOCOL = 2,
 	  stream rates SRx_EXTRA1 (ATTITUDE) and SRx_EXTRA3 (DISTANCE_SENSOR) at 10 Hz.
 
+config IL_IMU_FROM_FC
+	bool "Fuse the flight controller's onboard IMU (SCALED_IMU + ATTITUDE) between BLE fixes"
+	default y
+	depends on IL_MAVLINK && IL_COMMANDS
+	help
+	  Requests SCALED_IMU (#26) and ATTITUDE (#30) from the flight controller at 20 Hz on
+	  the MAVLink UART RX (pin D7) and bridges the ~1.5 s gaps between BLE CS fixes in
+	  DRONE mode using the drone's onboard IMU. In ArduPilot set SRx_RAW_SENS = 20 and
+	  SRx_EXTRA1 = 20.
+
+config IL_IMU_POS_HZ
+	int "Rate of IMU-interpolated $POS lines / BLE telemetry in DRONE mode (Hz, 0 = off)"
+	default 5
+	range 0 20
+	depends on IL_IMU_FROM_FC
+	help
+	  Controls how often IMU-predicted positions are printed as $POS and broadcast via
+	  BLE telemetry between BLE CS fixes. Never sent back to ArduPilot to avoid feedback.
+
 config IL_FRAME_X_BEARING_DEG
 	int "Compass bearing of the beacon x axis (IL_B1 -> IL_B2), degrees clockwise from north"
 	default 0

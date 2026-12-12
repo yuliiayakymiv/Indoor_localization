@@ -41,6 +41,7 @@
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/types.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
@@ -1576,7 +1577,7 @@ enum il_pos_status {
 	IL_POS_BAD_GEOMETRY = 2,    /* beacons on one line, or calculation failed */
 };
 
-static uint32_t pos_seq;
+static atomic_t pos_seq = ATOMIC_INIT(0);
 
 /* Why the layout could not be built (NULL = built), repeated by print_layout(). */
 static const char *layout_error;
@@ -1814,6 +1815,48 @@ void il_on_laser_sample(float range_m, float roll_rad, float pitch_rad)
 	}
 }
 
+void il_on_imu_sample(float ax_b_ms2, float ay_b_ms2, float az_b_ms2,
+		      float roll_rad, float pitch_rad, float yaw_rad)
+{
+#if defined(CONFIG_IL_IMU_FROM_FC)
+	static int64_t last_imu_pos_ms;
+	struct il_fix f;
+	const int64_t now = k_uptime_get();
+
+	if (IS_BEACON || !layout_ready) {
+		return;
+	}
+	if (!il_track_imu(ax_b_ms2, ay_b_ms2, az_b_ms2, roll_rad, pitch_rad, yaw_rad, now, &f) ||
+	    !f.valid) {
+		return;
+	}
+
+	pose_set(true, f.x_m, f.y_m, f.z_m);
+
+	if (CONFIG_IL_IMU_POS_HZ > 0 && now - last_imu_pos_ms >= (1000 / CONFIG_IL_IMU_POS_HZ)) {
+		char body[64];
+		const int32_t x_mm = (int32_t)lroundf(f.x_m * 1000.0f);
+		const int32_t y_mm = (int32_t)lroundf(f.y_m * 1000.0f);
+		const int32_t z_mm = (int32_t)lroundf(f.z_m * 1000.0f);
+		const uint32_t seq = (uint32_t)atomic_inc(&pos_seq);
+
+		last_imu_pos_ms = now;
+		snprintk(body, sizeof(body), "POS,%u,%u,%d,%d,%d,%u", seq, (uint32_t)now,
+			 x_mm, y_mm, z_mm, (unsigned int)IL_POS_OK);
+		print_nmea(body);
+		il_telem_pos((uint32_t)now, x_mm, y_mm, z_mm, (uint8_t)IL_POS_OK,
+			     (uint8_t)il_track_mode(), last_surface, last_laser_h_mm);
+	}
+#else
+	(void)ax_b_ms2;
+	(void)ay_b_ms2;
+	(void)az_b_ms2;
+	(void)roll_rad;
+	(void)pitch_rad;
+	(void)yaw_rad;
+#endif
+}
+
 /* Number of beacon pairs with a known distance, and the number of pairs in total. */
 static int layout_pairs_known(int *total)
 {
@@ -1935,8 +1978,8 @@ static void compute_and_print_position(void)
 		rate.positions++;
 	}
 
-	snprintk(body, sizeof(body), "POS,%u,%u,%d,%d,%d,%u", pos_seq++, k_uptime_get_32(), x_mm,
-		 y_mm, z_mm, (unsigned int)status);
+	snprintk(body, sizeof(body), "POS,%u,%u,%d,%d,%d,%u", (uint32_t)atomic_inc(&pos_seq),
+		 k_uptime_get_32(), x_mm, y_mm, z_mm, (unsigned int)status);
 	print_nmea(body);
 	il_telem_pos(k_uptime_get_32(), x_mm, y_mm, z_mm, (uint8_t)status,
 		     (uint8_t)il_track_mode(), last_surface, last_laser_h_mm);
@@ -2178,6 +2221,7 @@ int main(void)
 #endif
 
 	il_track_init(MOBILE_Z_MM / 1000.0f);
+	il_track_set_bearing(CONFIG_IL_FRAME_X_BEARING_DEG);
 	il_track_set_mode(IS_ENABLED(CONFIG_IL_DEFAULT_MODE_DRONE) ? IL_MODE_DRONE : IL_MODE_CAR);
 
 	for (int i = 0; i < NUM_BEACONS; i++) {

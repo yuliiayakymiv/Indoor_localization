@@ -1,0 +1,64 @@
+# ArduCopter parameters for the indoor drone (IMU + BLE beacons mode, NO optical flow):
+# StellarH7V2 flight controller (ICM-42688-P onboard IMU), XIAO nRF54L15 (BLE Channel Sounding
+# position + onboard IMU integration via SCALED_IMU), SEN0648 laser down (optional),
+# Matek CAN-L4-3100 external compass on DroneCAN.
+#
+# IMPORTANT about UART mapping on StellarH7V2:
+#   This file puts XIAO on UART1 (SERIAL1: TX1/RX1) and SEN0648 on UART3 (SERIAL3: TX3/RX3).
+#   If UART1/TX1-RX1 on your drone is already occupied (for example by Sine.link mono or the IP
+#   camera), connect XIAO D6->RX<k> and D7->TX<k> on a free UART instead (e.g. UART2 -> SERIAL2,
+#   UART3 -> SERIAL3, UART6 -> SERIAL5, UART7 -> SERIAL6) and rename SERIAL1_*/SR1_* below to
+#   match that SERIAL<n> port! Leave UART4 (SERIAL4) for TBS/ELRS RC receiver.
+#
+# Load in Mission Planner: Config -> Full Parameter List -> Load from file -> Write Params -> Reboot.
+#
+# ---- XIAO nRF54L15 on UART1 (TX1/RX1): position in, attitude + IMU + laser out ----
+SERIAL1_PROTOCOL,2
+SERIAL1_BAUD,115
+SR1_EXTRA1,20
+SR1_EXTRA3,10
+SR1_RAW_SENS,20
+#
+# ---- Optical flow disabled (navigating with onboard IMU + BLE beacons) ----
+FLOW_TYPE,0
+#
+# ---- SEN0648 (TOFSense F2P) on UART3 (TX3/RX3), UART / active / 230400 ----
+# If SEN0648 is not connected yet, set SERIAL3_PROTOCOL,0 and RNGFND1_TYPE,0
+SERIAL3_PROTOCOL,9
+SERIAL3_BAUD,230
+RNGFND1_TYPE,37
+RNGFND1_ORIENT,25
+# ArduCopter 4.6 names (meters). On 4.5 use RNGFND1_MIN_CM,5 and RNGFND1_MAX_CM,800
+RNGFND1_MIN,0.05
+RNGFND1_MAX,8
+RNGFND2_TYPE,0
+#
+# ---- Position from the beacons: VISION_POSITION_ESTIMATE from the XIAO ----
+VISO_TYPE,1
+VISO_DELAY_MS,250
+VISO_POS_M_NSE,0.3
+#
+# ---- EKF3 sources: position = beacons, velocity = IMU only (no optical flow),
+#      height = baro (+ rangefinder surface tracking), yaw = compass ----
+AHRS_EKF_TYPE,3
+EK3_ENABLE,1
+EK3_SRC1_POSXY,6
+EK3_SRC1_VELXY,0
+EK3_SRC1_POSZ,1
+EK3_SRC1_VELZ,0
+EK3_SRC1_YAW,1
+#
+# ---- Compass indoors: Matek CAN-L4-3100 on DroneCAN + magnetic north ----
+CAN_P1_DRIVER,1
+CAN_D1_PROTOCOL,1
+COMPASS_ENABLE,1
+COMPASS_AUTODEC,0
+COMPASS_DEC,0
+#
+# ---- No GPS indoors ----
+# ArduCopter 4.6 name; on 4.5 it is GPS_TYPE,0
+GPS1_TYPE,0
+#
+# ---- Safety: land if the EKF loses the position ----
+FS_EKF_ACTION,1
+FS_EKF_THRESH,0.8
