@@ -1,6 +1,6 @@
 # ArduCopter parameters for the indoor drone: StellarH7V2 flight controller,
 # XIAO nRF54L15 (BLE Channel Sounding position), SEN0648 laser down, MicoAir MTF-02 optical flow,
-# external compass on I2C. Load in Mission Planner: Config -> Full Parameter List -> Load from file,
+# Matek CAN-L4-3100 external compass on DroneCAN. Load in Mission Planner: Config -> Full Parameter List -> Load from file,
 # then "Write Params" and reboot. Written for ArduCopter 4.5 / 4.6; check every name in the
 # full parameter list of YOUR firmware (a name that does not exist is skipped by Mission Planner).
 # Wiring and the reasons for every value: docs/drone_setup.md
