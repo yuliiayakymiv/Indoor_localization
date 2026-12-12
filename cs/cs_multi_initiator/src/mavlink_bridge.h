@@ -73,6 +73,10 @@ static inline bool il_mavlink_attitude(float *roll_rad, float *pitch_rad, float 
 /* Implemented in main.c: one laser sample (range along the beam, attitude in radians). */
 void il_on_laser_sample(float range_m, float roll_rad, float pitch_rad);
 
+/* Implemented in main.c: one IMU sample from the flight controller (body m/s^2, rad). */
+void il_on_imu_sample(float ax_b_ms2, float ay_b_ms2, float az_b_ms2,
+		      float roll_rad, float pitch_rad, float yaw_rad);
+
 #ifdef __cplusplus
 }
 #endif

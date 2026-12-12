@@ -7,6 +7,7 @@
 #include "trilateration.hpp"
 #include "tracker.hpp"
 #include "height_fusion.hpp"
+#include "imu_nav.hpp"
 
 #include <zephyr/kernel.h>
 
@@ -42,7 +43,9 @@ namespace {
 K_MUTEX_DEFINE(track_lock);
 Tracker::RangeTracker tracker;
 HeightFusion::Estimator height;
+ImuNav::Filter imu_nav;
 int64_t last_laser_z_ms = -100000;
+int64_t last_ble_ok_ms = -100000;
 
 double seconds(int64_t t_ms)
 {
@@ -63,6 +66,15 @@ extern "C" void il_track_init(float car_z_m)
 	cfg.car_z_m = car_z_m;
 	tracker.configure(cfg);
 	height.reset();
+	imu_nav.reset();
+	last_laser_z_ms = -100000;
+	last_ble_ok_ms = -100000;
+}
+
+extern "C" void il_track_set_bearing(int deg)
+{
+	Lock l;
+	imu_nav.set_bearing_deg((float)deg);
 }
 
 extern "C" void il_track_set_anchor(int idx, float x_m, float y_m, float z_m)
@@ -76,6 +88,8 @@ extern "C" void il_track_set_mode(enum il_mode mode)
 	Lock l;
 	tracker.set_mode(mode == IL_MODE_DRONE ? Tracker::Mode::Drone : Tracker::Mode::Car);
 	height.reset();
+	imu_nav.reset();
+	last_ble_ok_ms = -100000;
 }
 
 extern "C" enum il_mode il_track_mode(void)
@@ -108,7 +122,8 @@ extern "C" enum il_range_result il_track_add_range(int idx, float dist_m, int64_
 extern "C" void il_track_fix(int64_t t_ms, struct il_fix *out)
 {
 	Lock l;
-	const Tracker::Fix f = tracker.fix(seconds(t_ms));
+	const double t_s = seconds(t_ms);
+	const Tracker::Fix f = tracker.fix(t_s);
 
 	out->valid = f.valid;
 	out->x_m = f.pos.x;
@@ -118,6 +133,18 @@ extern "C" void il_track_fix(int64_t t_ms, struct il_fix *out)
 	out->used = f.used;
 	out->max_age_s = f.max_age_s;
 	out->laser_z = tracker.mode() == Tracker::Mode::Drone && t_ms - last_laser_z_ms < 1000;
+
+	if (f.valid) {
+		last_ble_ok_ms = t_ms;
+		imu_nav.update_ble(f.pos, f.residual_m, t_s);
+		if (tracker.mode() == Tracker::Mode::Drone && imu_nav.imu_active(t_s)) {
+			const ImuNav::State st = imu_nav.state(t_s);
+
+			out->x_m = st.pos.x;
+			out->y_m = st.pos.y;
+			out->z_m = st.pos.z;
+		}
+	}
 }
 
 extern "C" bool il_track_laser(float range_m, float roll_rad, float pitch_rad, int64_t t_ms,
@@ -155,6 +182,40 @@ extern "C" bool il_track_laser(float range_m, float roll_rad, float pitch_rad, i
 		out->used_for_z = true;
 		out->z_m = r.laser_h_m;
 		last_laser_z_ms = t_ms;
+		imu_nav.update_height(r.laser_h_m, seconds(t_ms));
 	}
 	return r.valid;
+}
+
+extern "C" bool il_track_imu(float ax_b_ms2, float ay_b_ms2, float az_b_ms2,
+			     float roll_rad, float pitch_rad, float yaw_rad, int64_t t_ms,
+			     struct il_fix *out)
+{
+	Lock l;
+
+	*out = {};
+	if (tracker.mode() != Tracker::Mode::Drone) {
+		return false;
+	}
+
+	const double t_s = seconds(t_ms);
+
+	if (!imu_nav.predict_imu(ax_b_ms2, ay_b_ms2, az_b_ms2, roll_rad, pitch_rad, yaw_rad, t_s)) {
+		return false;
+	}
+	if (!imu_nav.initialized() || t_ms - last_ble_ok_ms >= 5000) {
+		return false;
+	}
+
+	const ImuNav::State st = imu_nav.state(t_s);
+
+	out->valid = st.valid;
+	out->x_m = st.pos.x;
+	out->y_m = st.pos.y;
+	out->z_m = st.pos.z;
+	out->residual_m = 0.0f;
+	out->used = 3;
+	out->max_age_s = (float)(t_ms - last_ble_ok_ms) / 1000.0f;
+	out->laser_z = (t_ms - last_laser_z_ms < 1000);
+	return out->valid;
 }

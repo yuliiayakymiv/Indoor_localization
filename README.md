@@ -73,8 +73,10 @@ Sounding, with the position sent to a flight controller over UART.
 - **Fast ranging profile** (`fast.conf`): 3–4 positions per second instead of ~0.7.
 - **3D-printed cases** for the beacons (18650 battery drawer, ON-OFF button, antenna mast)
   and an antenna mast for the drone.
-- **IMU-assisted navigation** (branch `feature/imu-nav`). A Kalman filter fills the gaps
-  between Bluetooth fixes with the flight controller's IMU (`SCALED_IMU` + `ATTITUDE`).
+- **IMU-assisted navigation** (`CONFIG_IL_IMU_FROM_FC`, on in `drone.conf`). A Kalman filter
+  fills the gaps between Bluetooth fixes with the flight controller's IMU (`SCALED_IMU` +
+  `ATTITUDE`) and puts IMU-predicted positions on the map 5 times a second. Only the real
+  Bluetooth fixes go to ArduPilot.
 
 ## Results
 
@@ -96,7 +98,7 @@ Sounding, with the position sent to a flight controller over UART.
 | Folder | What it is |
 |---|---|
 | [`cs/cs_multi_initiator`](cs/cs_multi_initiator/README.md) | **Firmware.** Mobile node and, with `beacon.conf`, the beacons. Message formats, the coordinate plane, filtering, calibration, MAVLink, all options. |
-| `trilateration/` | Position math: 2D / 3D trilateration, the position tracker, the laser height logic. |
+| `trilateration/` | Position math: 2D / 3D trilateration, the position tracker, the laser height logic, IMU-assisted navigation (`imu_nav.cpp`). |
 | `tof/` | Forward ToF scan: 8×8 VL53L7CX frame → level 8-sector scan. |
 | `mavlink/` | Packs the position into MAVLink (`VISION_POSITION_ESTIMATE`, heartbeat). |
 | `lib/mavlink` | MAVLink C library (git submodule, header-only). |
@@ -104,7 +106,7 @@ Sounding, with the position sent to a flight controller over UART.
 | [`tools/map/`](tools/map/README.md) | Live map server (Raspberry Pi or laptop): USB and BLE input, obstacle map, log / replay / demo, systemd unit. |
 | `tools/mavlink_check.py` | Checks the MAVLink output of pin D6: finds frames, verifies checksums, decodes them. |
 | [`docs/`](docs/hardware.md) | Hardware, wiring, mounting, on-site measurements; [drone bring-up](docs/drone_setup.md). |
-| `ardupilot/` | ArduCopter parameter file for the drone (StellarH7V2). |
+| `ardupilot/` | ArduCopter parameter files for the drone (StellarH7V2): `drone_stellarh7v2.param` (with optical flow), `drone_stellarh7v2_imu.param` (IMU + beacons, no optical flow). |
 | [`enclosures/`](enclosures/README.md) | 3D-printable beacon case and drone antenna mast (STL). |
 
 After cloning, fetch the submodule:
@@ -161,6 +163,7 @@ tries or a reset-button press during the attempt.
 ## Tests on a PC (no hardware)
 
     cd trilateration && g++ -std=c++17 -O2 -I. test_tracker.cpp tracker.cpp trilateration.cpp height_fusion.cpp -o test_tracker && ./test_tracker
+    cd trilateration && g++ -std=c++17 -O2 -I. test_imu_nav.cpp imu_nav.cpp -o test_imu_nav && ./test_imu_nav
     cd tof && g++ -std=c++17 -O2 -I. test_tof_scan.cpp tof_scan.cpp -o test_tof_scan && ./test_tof_scan
     g++ -std=c++17 -Itrilateration -Imavlink -Ilib/mavlink -Wno-address-of-packed-member mavlink/test_mavlink_packer.cpp mavlink/mavlink_packer.cpp -o test_mavlink && ./test_mavlink
     cd tools/map && python3 test_obstacle_map.py

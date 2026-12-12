@@ -269,7 +269,15 @@ Besides `HEARTBEAT` and `VISION_POSITION_ESTIMATE` (turned to North/East/Down wi
 - takes these messages only from the autopilot (component 1), not from other MAVLink devices
   the flight controller forwards (the MTF-02 flow sensor has its own lidar).
 
-ArduPilot parameters: `../../ardupilot/drone_stellarh7v2.param`.
+**IMU between Bluetooth fixes** (`CONFIG_IL_IMU_FROM_FC`, on in `drone.conf`): the node also
+asks for `SCALED_IMU` and `ATTITUDE` at 20 Hz and runs a Kalman filter per axis (position,
+velocity, accelerometer bias; `../../trilateration/imu_nav.cpp`). Between fixes it prints
+IMU-predicted `$POS` lines and BLE telemetry (`CONFIG_IL_IMU_POS_HZ`, default 5 Hz); these are
+never sent back to ArduPilot. If the Bluetooth fixes stop for more than 5 s, it stops
+integrating.
+
+ArduPilot parameters: `../../ardupilot/drone_stellarh7v2.param` (with optical flow) or
+`../../ardupilot/drone_stellarh7v2_imu.param` (IMU + beacons, no optical flow).
 
 ## Flash
 Use pyOCD (`.\flash.ps1 -List`, then `.\flash.ps1 -Probe <ID>`), not `west flash`: the
